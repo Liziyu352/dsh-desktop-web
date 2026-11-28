@@ -16,8 +16,10 @@
 import { spawn } from 'node:child_process'
 import { mkdirSync, readlinkSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { homedir } from 'node:os'
+import { homedir, networkInterfaces } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { findSocat, startForwarder } from './forwarder.js'
+import { startGateway } from './gateway.js'
 
 /** Stable Cordis plugin name. */
 export const name = 'desktop-autoweb'
@@ -85,6 +87,16 @@ export const Config = z === undefined ? undefined : z.object({
 	sharedProfile: z.boolean().default(false).volatile(),
 	/** Hand the authenticated URL to a browser window once the server is up. */
 	openBrowser: z.boolean().default(true),
+	/** Port the LAN listener publishes; `0` keeps the deployment loopback-only. */
+	publicPort: z.number().step(1).min(0).max(65535).default(0).volatile(),
+	/** Port the password gate answers on; `0` lets the operating system choose. */
+	gatePort: z.number().step(1).min(0).max(65535).default(0).volatile(),
+	/** Password that unwraps the Web build's launch token; empty disables the gate. */
+	password: z.string().default('').volatile(),
+	/** IPv4 addresses or CIDR blocks the listener serves; empty serves everyone. */
+	acl: z.string().default('').volatile(),
+	/** Also let loopback browsers through the gate instead of the direct port. */
+	forceProxy: z.boolean().default(false).volatile(),
 })
 
 /** Set for the child process so a nested load can never spawn a third server. */
@@ -95,6 +107,15 @@ const URL_FILE = 'desktop-autoweb.url'
 
 /** The line `@deepseek-ai/dsh-web-app` prints when its `printUrl` is on. */
 const URL_LINE = /^dsh web: (\S+)$/u
+
+/**
+ * Where the settings page reads what the plugin is doing.
+ *
+ * The page runs in the browser: it cannot see `profileContext`, and it has no
+ * channel to ask whether the gate is up. One exact route under the cookie the
+ * rest of the UI already holds answers both questions.
+ */
+const STATUS_PATH = '/desktop-web/status'
 
 /**
  * The one child this host process may own. It is process-lifetime state, not
@@ -237,6 +258,219 @@ function stopServer(state) {
 }
 
 /**
+ * Clamp a configured port into the range the operating system accepts.
+ * @param value - the configured value.
+ * @returns a usable port, or `0` for "let the operating system choose".
+ */
+function safePort(value) {
+	const port = Number(value ?? 0)
+	return Number.isInteger(port) && port >= 0 && port <= 65535 ? port : 0
+}
+
+/**
+ * Read the port and launch token out of an authenticated Web URL.
+ *
+ * Every surface that prints such a URL — the child's stdout line and the
+ * `webserver/entry-url` event — prints the same shape, so the gate has exactly
+ * one parser. The token is the one `?token=` value the Web build accepts; the
+ * gate never invents one.
+ * @param url - the authenticated URL the Web build printed.
+ * @returns the loopback port and the launch token.
+ */
+function readReadyUrl(url) {
+	const parsed = new URL(url)
+	const port = Number(parsed.port === '' ? (parsed.protocol === 'https:' ? 443 : 80) : parsed.port)
+	return { port, token: parsed.searchParams.get('token') ?? '' }
+}
+
+/**
+ * Stop the password gate and its LAN listener, if they are running.
+ * @param state - the process-lifetime runtime record.
+ */
+function stopGate(state) {
+	const forwarder = state.forwarder
+	const gateway = state.gateway
+	state.forwarder = undefined
+	state.gateway = undefined
+	// Nothing is running any more, so a later `startGate` must rebuild instead
+	// of matching the facts of a deployment that no longer exists.
+	state.built = undefined
+	if (forwarder !== undefined) {
+		try {
+			void forwarder.stop()
+		} catch {}
+	}
+	if (gateway !== undefined) {
+		try {
+			void gateway.stop()
+		} catch {}
+	}
+}
+
+/**
+ * Bring the gate up for one authenticated Web URL.
+ *
+ * The gate is a loopback reverse proxy that swaps `Host`/`Origin` back to the
+ * loopback authority the Web build declared — without that rewrite the build's
+ * trust fence rejects a request arriving from a LAN address — and in front of
+ * it the listener publishes the port on every interface with the configured
+ * address allowlist. A deployment without a password stays loopback-only: the
+ * whole point of the listener is the password gate, so an empty password must
+ * never widen the surface.
+ * @param state - the process-lifetime runtime record.
+ * @param config - row configuration from `cordis.patch.yml`.
+ * @param url - the authenticated Web URL.
+ */
+async function startGate(state, config, url) {
+	const ready = readReadyUrl(url)
+
+	// `webserver/entry-url` is emitted more than once in practice, and every
+	// emit would otherwise tear the gate and the listener down and bind new
+	// ports, dropping whatever a browser was in the middle of doing. A restart
+	// is only owed when the facts the gate was built from actually changed, so
+	// the comparison happens before anything is stopped.
+	const wanted = {
+		port: safePort(field(config, 'gatePort')),
+		publicPort: safePort(field(config, 'publicPort')),
+		password: String(field(config, 'password') ?? ''),
+		acl: String(field(config, 'acl') ?? ''),
+		forceProxy: field(config, 'forceProxy') === true,
+		token: ready.token,
+		upstreamPort: ready.port,
+	}
+	const previous = state.built
+	if (state.gateway !== undefined && previous !== undefined
+		&& previous.port === wanted.port && previous.publicPort === wanted.publicPort
+		&& previous.password === wanted.password && previous.acl === wanted.acl
+		&& previous.forceProxy === wanted.forceProxy && previous.token === wanted.token
+		&& previous.upstreamPort === wanted.upstreamPort) return
+
+	const epoch = (state.gateEpoch ?? 0) + 1
+	state.gateEpoch = epoch
+	stopGate(state)
+	state.token = ready.token
+	state.upstreamPort = ready.port
+
+	const password = wanted.password
+	if (password === '') {
+		console.log('desktop-autoweb: no password is set; the Web build stays loopback-only')
+		return
+	}
+
+	let gateway
+	try {
+		gateway = await startGateway({
+			port: wanted.port,
+			password: () => String(field(config, 'password') ?? ''),
+			token: () => state.token,
+			upstreamPort: ready.port,
+			title: 'DeepSeek Harness',
+		})
+	} catch (error) {
+		console.error(`desktop-autoweb: could not start the password gate: ${error.message}`)
+		return
+	}
+	if (state.gateEpoch !== epoch) {
+		try {
+			void gateway.stop()
+		} catch {}
+		return
+	}
+	state.gateway = gateway
+	state.gatePort = wanted.port
+	console.log(`desktop-autoweb: password gate listening on 127.0.0.1:${gateway.port}`)
+
+	const publicPort = wanted.publicPort
+	if (publicPort === 0) {
+		state.built = wanted
+		return
+	}
+
+	let forwarder
+	try {
+		forwarder = await startForwarder({
+			listenPort: publicPort,
+			targetPort: gateway.port,
+			acl: wanted.acl,
+			forceProxy: wanted.forceProxy,
+			log: (line) => console.log(`desktop-autoweb: ${line}`),
+		})
+	} catch (error) {
+		console.error(`desktop-autoweb: could not publish port ${publicPort}: ${error.message}`)
+		return
+	}
+	if (state.gateEpoch !== epoch) {
+		try {
+			void forwarder.stop()
+		} catch {}
+		return
+	}
+	state.forwarder = forwarder
+	state.publicPort = wanted.publicPort
+	state.built = wanted
+	console.log(`desktop-autoweb: LAN listener ready on ${forwarder.port} (${forwarder.kind}) -> 127.0.0.1:${gateway.port}`)
+}
+
+/**
+ * List the LAN IPv4 addresses this machine can be reached on.
+ *
+ * The settings page renders these next to the published port, because the one
+ * thing a reader cannot derive from the port number is which address to type on
+ * the other device — and a wrong guess looks exactly like a firewall problem.
+ * Docker bridges are skipped: they are reachable only from the same host.
+ * @returns the addresses, most likely first.
+ */
+function lanAddresses() {
+	const found = []
+	for (const entries of Object.values(networkInterfaces())) {
+		for (const entry of entries ?? []) {
+			if (entry.family !== 'IPv4' || entry.internal) continue
+			if (entry.address.startsWith('172.') || entry.address.startsWith('127.')) continue
+			found.push(entry.address)
+		}
+	}
+	return found
+}
+
+/**
+ * Report what the plugin is doing right now, for the settings page.
+ * @param state - the process-lifetime runtime record.
+ * @returns a small serialisable snapshot.
+ */
+function statusOf(state) {
+	return {
+		mode: state.mode,
+		tokenReady: typeof state.token === 'string' && state.token !== '',
+		upstreamPort: state.upstreamPort ?? null,
+		gatePort: state.gateway?.port ?? null,
+		publicPort: state.forwarder?.port ?? null,
+		forwarder: state.forwarder?.kind ?? null,
+		socat: findSocat() !== undefined,
+		addresses: lanAddresses(),
+	}
+}
+
+/**
+ * Pick the entry URL that carries the launch token out of an announcement.
+ *
+ * The Web build announces its origin plus one entry per surface; only the
+ * authentication plugin's entry carries `?token=`, and that is the one the gate
+ * needs. The plain origin is kept as a last resort so a build without the
+ * token plugin still reports a usable address.
+ * @param baseUrl - the announced origin.
+ * @param entries - the announced surfaces.
+ * @returns the most specific URL available.
+ */
+function pickReadyUrl(baseUrl, entries) {
+	if (Array.isArray(entries)) {
+		for (const entry of entries) {
+			if (typeof entry?.url === 'string' && entry.url.includes('token=')) return entry.url
+		}
+	}
+	return baseUrl
+}
+
+/**
  * Start one `dsh web` for this Desktop process.
  * @param state - the process-lifetime runtime record.
  * @param config - row configuration from `cordis.patch.yml`.
@@ -296,6 +530,7 @@ function startServer(state, config) {
 		} catch (error) {
 			console.error(`desktop-autoweb: could not write ${String(state.urlPath)}: ${error.message}`)
 		}
+		void startGate(state, config, url)
 	}
 
 	for (const stream of [child.stdout, child.stderr]) {
@@ -338,14 +573,20 @@ function reapLegacyChild() {
 
 /**
  * Start `dsh web` once for this Desktop process, and keep the child in step
- * with the two settings a user can change while it runs.
+ * with the settings a user can change while it runs.
+ *
+ * Two carriers are supported. Under the `desktop` profile this row spawns one
+ * `dsh web` child and learns the authenticated URL from its stdout line; under
+ * the `web` profile this process *is* the Web build, so the same row only adds
+ * the password gate in front of the port it already serves.
  * @param ctx - plugin context carrying `profileContext`.
  * @param config - row configuration from `cordis.patch.yml`.
  */
 export function apply(ctx, config = {}) {
 	if (process.env[CHILD_MARK] === '1') return
 	const profile = ctx.get('profileContext')
-	if (profile?.name !== 'desktop') return
+	const mode = profile?.name === 'desktop' ? 'desktop' : profile?.name === 'web' ? 'web' : undefined
+	if (mode === undefined) return
 
 	reapLegacyChild()
 
@@ -357,17 +598,75 @@ export function apply(ctx, config = {}) {
 		child: undefined,
 		port: undefined,
 		shared: undefined,
+		mode,
 	})
-	if (state.child === undefined) startServer(state, config)
+	state.mode = mode
+	if (mode === 'desktop' && state.child === undefined) startServer(state, config)
+
+	// The Web build announces its surfaces once, after the loader settles. The
+	// authenticated entry is the only public source of the launch token, so the
+	// gate is built from it. Under the desktop profile the child announces this
+	// in its own process; the stdout line is the channel instead.
+	if (mode === 'web') {
+		ctx.on('webserver/entry-url', (baseUrl, entries) => {
+			// Every listener of this event appends its own authenticated URL, and
+			// they run in registration order: reading `entries` here would see only
+			// the ones that happen to be registered before this plugin, and fall
+			// back to a token-less base URL whenever the token listener comes
+			// later. The choice is therefore deferred by one turn of the event
+			// loop, once the whole emit has written into the same array.
+			setTimeout(() => {
+				void startGate(state, config, pickReadyUrl(baseUrl, entries))
+			}, 0)
+		})
+	}
+
+	// The settings page cannot read `profileContext` — that service lives on the
+	// Host, not in the browser — and it has no way to ask whether the gate is
+	// up. This route is that answer, behind the same cookie the rest of the UI
+	// uses. It is registered under both profiles because both serve a settings
+	// page: under `desktop` this row owns a child, under `web` the host does.
+	ctx.inject(['webServer'], (webCtx) => {
+		webCtx.effect(() => webCtx.webServer.register({
+			kind: 'exact',
+			path: STATUS_PATH,
+			auth: 'required',
+			handler: (request, response) => {
+				const body = JSON.stringify(statusOf(state))
+				response.writeHead(200, {
+					'content-type': 'application/json; charset=utf-8',
+					'cache-control': 'no-store',
+				})
+				response.end(body)
+			},
+		}), 'dsh-desktop-web: status route')
+	})
 
 	// A volatile edit reaches a running plugin without a restart, so the child
 	// has to be rebuilt here — a new port or a new profile only exists in argv.
+	// Gate settings do not need a restart: `password` and `token` are read per
+	// request, and the two listener ports are compared below.
 	ctx.on('loader/volatile-update', () => {
 		const port = Number(field(config, 'port') ?? 0)
 		const shared = field(config, 'sharedProfile') === true
-		if (port === state.port && shared === state.shared) return
-		stopServer(state)
-		startServer(state, config)
+		const desiredGate = safePort(field(config, 'gatePort'))
+		const desiredPublic = safePort(field(config, 'publicPort'))
+		const gateChanged = desiredGate !== (state.gatePort ?? 0) || desiredPublic !== (state.publicPort ?? 0)
+		const passwordMissing = String(field(config, 'password') ?? '') === ''
+
+		if (mode === 'desktop' && (port !== state.port || shared !== state.shared)) {
+			stopServer(state)
+			stopGate(state)
+			startServer(state, config)
+			return
+		}
+		if (!gateChanged && !(passwordMissing ? state.gateway !== undefined : state.gateway === undefined)) return
+		if (passwordMissing) {
+			stopGate(state)
+			return
+		}
+		if (state.token === undefined || state.upstreamPort === undefined) return
+		void startGate(state, config, `http://127.0.0.1:${String(state.upstreamPort)}/?token=${state.token}`)
 	})
 }
 

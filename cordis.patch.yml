@@ -10,3 +10,19 @@
         # Experimental: boot the Web build over the Desktop profile so it
         # carries every plugin and setting installed for Desktop.
         sharedProfile: false
+        # Port the password gate listens on, on loopback. 0 picks a free port.
+        gatePort: 0
+        # Port the LAN listener binds to every interface. 0 keeps the Web build
+        # loopback-only, because the password gate has nothing to add there.
+        publicPort: 0
+        # Empty turns the gate off. The password never leaves this file and is
+        # never sent to a browser; it only derives the key that opens the
+        # envelope carrying the launch token.
+        password: ''
+        # IPv4 addresses or CIDR blocks that may reach the published port.
+        # Empty allows everyone. Loopback is always added unless forceProxy.
+        acl: ''
+        # Apply the allowlist to this machine as well, instead of always
+        # letting loopback through. Turning this on without adding a range
+        # that covers this machine locks the browser out of the gate.
+        forceProxy: false

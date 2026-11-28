@@ -2,12 +2,16 @@
 
 A minimal [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin:
 **at Desktop startup, it launches `dsh web` — exactly the command you would type
-by hand — and records the authenticated URL that command prints.** It ships a
-settings page for the port and for an experimental switch that makes the Web GUI
-run over the Desktop profile.
+by hand — and records the authenticated URL that command prints.** It can also
+publish that Web UI to a LAN or the internet: a password gate (an AES envelope)
+plus a source allowlist, with the password never leaving the machine. The
+settings page configures the ports, the password, the allowlist and the
+forced-proxy switch.
 
-One host file (`index.js`), one browser file (`client.js`), zero dependencies,
-zero build step.
+The host half needs no build step and no runtime dependency: `index.js` (process
+and config), `gateway.js` (the password gate, a reverse proxy), `forwarder.js`
+(the public listener), `browser-crypto.js` (pure-JS crypto for the browser) and
+`client.js` (the settings page).
 
 ```
 Desktop app starts
@@ -212,13 +216,24 @@ settings.section  ── Account
                   ── General
                      …
                   ── Desktop Auto-Web      ← this page
-                       Web build port   [ 0 ]  Save
-                       ──────────────────────
+                       Web build port        [ 0 ]  Save
+                       ──────────────────────────────
                        Share Desktop plugins and configuration  [ off ]
                        实验性功能
                        尽管绝大多数插件都是 Web/Desktop 全兼容，但谁都无法保证某个
                        插件是 Desktop-only(例如 dsh-wallpaper-engine)，所以请三思而后行
+
+                       LAN access
+                       Published port        [ 0 ]  Save
+                       Gate port             [ 0 ]  Save
+                       Password              [ ········ ]  Save
+                       Allowed sources       [ 192.168.0.0/16 ]  Save
+                       Apply the allowlist to this machine   [ off ]
+                       Published · relay :39001 → :39000
 ```
+
+Under the `web` profile the Web-build port is greyed out: that build was started
+by the host, not by this row.
 
 Both halves must agree on the bare package name: `dsh-client-modules` attaches a
 package's browser half only to the Loader row whose specifier **is** the bare
@@ -284,6 +299,128 @@ the plain `web` profile — the Desktop app keeps working either way.
 
 ---
 
+## LAN and internet access
+
+The DSH Web server binds **one concrete local address**; `0.0.0.0` is rejected
+outright:
+
+```
+webserver: host "0.0.0.0" is an unspecified (wildcard) address, which is not supported:
+binding every interface would expose remote code execution to the network;
+bind one concrete IPv4 or IPv6 address of a local interface instead
+```
+
+Publishing therefore cannot be a config change. This plugin stacks three
+segments, outermost first:
+
+```
+browser ──▶ publicPort (0.0.0.0, this plugin)
+              │  the allowlist lives here
+              ▼
+           password gate (127.0.0.1, this plugin)
+              │  the password lives here
+              ▼
+           Web build (127.0.0.1:port, DSH itself)
+```
+
+Leaving `publicPort` at 0 gives you the gate and no public listener — and since a
+gate alone accomplishes nothing, **an empty password means no gate at all**: the
+Web build stays loopback-only.
+
+### The gate: the passphrase is never transmitted
+
+The Web UI's credential is a `?token=…` launch token in the URL, which anyone
+who can reach the port can copy. The gate turns it into an envelope only a
+passphrase holder can open:
+
+```
+browser                                   password gate
+  │ pick 16 random salt bytes
+  │  GET /api/envelope?salt=…&iterations=…
+  │ ─────────────────────────────────────▶
+  │                              pair the salt with the token,
+  │                              encrypt under a key derived by
+  │                              PBKDF2(passphrase, salt) with
+  │                              AES-256-CTR + HMAC-SHA256
+  │ ◀─────────────────────────────────────  { iv, ciphertext, tag, iterations }
+  │
+  │ derive the same key locally, verify the tag, decrypt, take the token
+  │ location.replace('/?token=…')  ← DSH's own flow continues from here
+  ▼
+```
+
+The passphrase exists **only** in this machine's `cordis.patch.yml`: no request
+carries it, no response carries it. A wrong passphrase cannot open the envelope
+(the tag check fails), and neither can an edited ciphertext.
+
+The browser-side crypto in `browser-crypto.js` is hand-written, because
+`http://192.168.1.5:39001` is not a secure context and `crypto.subtle` **does
+not exist** there. It implements SHA-256, HMAC-SHA256, PBKDF2 and
+AES-256-CTR; `node test/browser-crypto.test.mjs` pins all four against
+`node:crypto` with fixed vectors (35 checks).
+
+### The reverse proxy, and why it is unavoidable
+
+The DSH request fence compares both `Host` and `Origin`, and it only accepts
+loopback plus the bind address it declared itself. A request arriving from the
+LAN has external values in both, and is rejected with **403 forbidden** —
+measured against a live instance:
+
+```
+proxy rewrites Host only              → /api 403
+proxy rewrites Host and Origin        → /api 401 (through the fence, into auth)
+```
+
+`socat` is a TCP forwarder and cannot touch HTTP headers, so this segment has to
+be an HTTP reverse proxy. `gateway.js` rewrites only the `Origin`/`Referer` that
+name **its own** authority: a foreign origin is passed through untouched and
+left to the Web build's cross-origin fence — rewriting unconditionally would
+launder a cross-site request into a same-origin one.
+
+### The public listener: socat or the built-in relay
+
+`socat` is used when present (`TCP4-LISTEN:<port>,fork,reuseaddr`, optionally
+with `range=` for the ACL); otherwise the `node:net` relay takes over. Both bind
+`0.0.0.0` and behave the same.
+
+Multiple `range=` options on `socat` are **AND**, not OR: after
+`range=10.0.0.0/8,range=127.0.0.0/8` no address is in both networks, so every
+connection is refused. Hence: **one range uses socat, more than one uses the
+relay**, whose matcher is the OR the allowlist means.
+
+### The allowlist and `forceProxy`
+
+`acl` accepts IPv4 and `addr/bits`, separated by spaces, commas or semicolons.
+When a list is named, `127.0.0.0/8` is **added automatically** — otherwise
+naming a LAN subnet would lock you out of your own gate. `forceProxy` withdraws
+that exception and lets the list govern this machine too.
+
+> [!WARNING]
+> With an `acl` but no `forceProxy`, this machine can always get in. With
+> `forceProxy` on and no range covering this machine, even your own browser is
+> shut out. That is the only combination that locks you out of yourself.
+
+### Measured
+
+Run against a throwaway profile at `DSH_HOME=/tmp/dshv2` (40310 is the Web
+build, 40311 the published port):
+
+```
+GET  http://192.168.1.178:40311/login                  → 200 (the form)
+GET  http://192.168.1.178:40311/api/envelope?salt=…    → 200 (the envelope)
+     opening that envelope                             → the token dsh web printed
+GET  http://192.168.1.178:40311/?token=…               → 200 (the 44 KB boot HTML)
+GET  http://192.168.1.178:40311/ (with the cookie)     → 200
+GET  http://192.168.1.178:40311/desktop-web/status     → 200 {"mode":"web",…}
+GET  http://192.168.1.178:40311/ (no token, no cookie) → 401
+```
+
+`/desktop-web/status` is a read-only route for the settings page: that page runs
+in a browser, cannot see `profileContext`, and has no other way to learn whether
+the gate is actually up.
+
+---
+
 ## The URL needs its token
 
 DSH's web surface is authenticated. `@deepseek-ai/dsh-client-connection`
@@ -340,11 +477,16 @@ dsh plugin --profile desktop add <path-to-this-folder>
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `openBrowser` | `true` | Open the authenticated URL in the default browser, like a hand-run `dsh web`. Set `false` to only record the URL. |
-| `port` | `0` | `0` picks a free port. A number pins one. Editable from the settings page. |
-| `sharedProfile` | `false` | Experimental — boot the Web build over the Desktop profile. Editable from the settings page. |
+| `port` | `0` | Port the Web build itself listens on; `0` picks a free one. Under the `web` profile the host owns this, so the row is disabled. |
+| `sharedProfile` | `false` | Experimental — boot the Web build over the Desktop profile. |
+| `gatePort` | `0` | Loopback port the password gate listens on; `0` picks a free one. |
+| `publicPort` | `0` | Port published on `0.0.0.0`; `0` publishes nothing and keeps the Web build loopback-only. |
+| `password` | `''` | The gate's passphrase. Empty disables publishing entirely. |
+| `acl` | `''` | IPv4 addresses or CIDR blocks allowed to connect, separated by spaces, commas or semicolons. Empty allows everyone. |
+| `forceProxy` | `false` | Whether the allowlist also governs this machine; loopback is let through by default. |
 
-`port` and `sharedProfile` are volatile, so the settings page writes them
-without restarting the plugin; `openBrowser` restarts the row.
+Every key except `openBrowser` is volatile: the settings page writes it into the
+running plugin without a restart. `openBrowser` restarts the row.
 
 Edit them in the bundle's `cordis.patch.yml`, or through **Plugins** or the
 plugin's own settings page in the GUI.
@@ -357,24 +499,36 @@ plugin's own settings page in the GUI.
         openBrowser: false
         port: 3080
         sharedProfile: false
+        gatePort: 39000        # the password gate (loopback only)
+        publicPort: 39001      # published to the network
+        password: 'change this'
+        acl: '192.168.0.0/16 10.0.0.0/8'
+        forceProxy: false
 ```
 
 ---
 
 ## Requirements
 
-- DeepSeek Harness **Desktop** (the plugin is inert under any other profile).
-- `$DSH_INSTALL_DIR`, or a standard install layout, to locate
-  `dsh-desktop-host/lib/cli.js`.
-- Node ≥ 20 for the plugin module itself (the Desktop host already ships one).
+- DeepSeek Harness **Desktop** or **web** (the plugin is inert under any other
+  profile).
+- Under Desktop: `$DSH_INSTALL_DIR`, or a standard install layout, to locate
+  `dsh-desktop-host/lib/cli.js`. Under `web` it is not needed — the host starts
+  the Web build itself and this plugin only runs the gate and the forwarder.
+- Node ≥ 20 for the plugin module itself (the host already ships one).
+- `socat` is optional; the built-in relay is used when it is absent.
 
 ---
 
 ## Turning it off
 
-Disable the bundle. The extra Web server stops; the Desktop window and its own
-GUI (`http://127.0.0.1:60415` in a typical run) are unaffected — they were never
-the same process.
+Disable the bundle. The extra Web server, the password gate and the outward
+listener all stop; the Desktop window and its own GUI
+(`http://127.0.0.1:60415` in a typical run) are unaffected — they were never the
+same process.
+
+To drop only the outward publication and keep the local build, clear `password`
+or set `publicPort` back to `0`. Neither needs a restart — both are volatile.
 
 ---
 
@@ -384,12 +538,16 @@ the same process.
 dsh-desktop-web/
 ├── package.json          # bundle manifest: dsh.bundle.patch, dsh.client, exports
 ├── cordis.patch.yml      # inserts the `desktop-autoweb` row with its config
-├── index.js              # host half: spawns the Web build
+├── index.js              # host half: spawns the Web build, wires gate and listener
+├── gateway.js            # password gate: reverse proxy + AES envelope
+├── forwarder.js          # public listener: socat, or the built-in relay
+├── browser-crypto.js     # pure-JS SHA-256/PBKDF2/AES-256-CTR for the browser
 ├── client.js             # browser half: the settings page
 ├── icon.svg              # ≤256 KiB, listed in `files` and `exports`
 ├── locale/
 │   ├── en.json           # meta.title / meta.description shown in Plugins
 │   └── zh.json
+├── test/                 # zero-dependency tests: node test/*.test.mjs
 ├── README.md             # Chinese version (default)
 ├── README-en-us.md       # this file
 ├── LICENSE               # MIT

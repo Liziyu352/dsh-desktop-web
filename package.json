@@ -1,16 +1,18 @@
 {
   "name": "@liziyu352/dsh-desktop-web",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": false,
   "type": "module",
-  "description": "Starts `dsh web` once at DeepSeek Harness Desktop startup and records the authenticated URL.",
+  "description": "Starts `dsh web` once at DeepSeek Harness Desktop startup, and publishes it to the LAN behind a password gate.",
   "keywords": [
     "dsh",
     "dsh-plugin",
     "dsh-bundle",
     "deepseek-harness",
     "desktop",
-    "web"
+    "web",
+    "lan",
+    "remote-access"
   ],
   "homepage": "https://github.com/Liziyu352/dsh-desktop-web#readme",
   "repository": {
@@ -32,6 +34,9 @@
   "files": [
     "index.js",
     "client.js",
+    "gateway.js",
+    "forwarder.js",
+    "browser-crypto.js",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",

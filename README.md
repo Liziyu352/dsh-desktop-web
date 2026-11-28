@@ -2,9 +2,11 @@
 
 一个极简的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件：
 **在桌面端启动时运行一次 `dsh web` —— 就是你手敲的那条命令 —— 并把该命令打印出来的带鉴权 URL 记录下来。**
-此外它还提供一个设置页，可以配置端口，以及一个让 Web 端共享桌面端 Profile 的实验性开关。
+它还能把这份 Web 界面发布到局域网/公网上：一道密码门（AES 信封）加一份来源白名单，
+密码本身从不离开这台机器。设置页可以配置端口、密码、白名单与强制代理。
 
-宿主侧一个文件（`index.js`），浏览器侧一个文件（`client.js`），零依赖、零构建。
+宿主侧零构建、零运行时依赖：`index.js`（进程与配置）、`gateway.js`（密码门反向代理）、
+`forwarder.js`（对外监听）、`browser-crypto.js`（浏览器侧纯 JS 密码学）、`client.js`（设置页）。
 
 ```
 桌面端启动
@@ -200,13 +202,23 @@ settings.section  ── 账户
                   ── 通用
                      …
                   ── 桌面端自动启动网页版      ← 本页
-                       网页版端口   [ 0 ]  保存
-                       ──────────────────────
+                       网页版端口            [ 0 ]  保存
+                       ──────────────────────────────
                        让网页版共享桌面端的插件和配置    [ 关 ]
                        实验性功能
                        尽管绝大多数插件都是 Web/Desktop 全兼容，但谁都无法保证某个
                        插件是 Desktop-only(例如 dsh-wallpaper-engine)，所以请三思而后行
+
+                       局域网访问
+                       对外端口              [ 0 ]  保存
+                       密码门端口            [ 0 ]  保存
+                       访问密码              [ ········ ]  保存
+                       允许的来源            [ 192.168.0.0/16 ]  保存
+                       来源列表也约束本机     [ 关 ]
+                       已发布 · relay :39001 → :39000
 ```
+
+web Profile 下「网页版端口」是灰的：那一份 Web 构建由宿主自己启动，不归本行管。
 
 两侧必须以裸包名对齐：`dsh-client-modules` 只会把包的浏览器半侧挂到说明符**就是**裸包名的那一行上，
 而 patch 层插的正是这一行。
@@ -263,6 +275,111 @@ $DSH_HOME/profiles/desktop-shared  ──junction──▶  $DSH_HOME/profiles/d
 
 ---
 
+## 局域网 / 公网访问
+
+DSH 的 Web 服务器只肯绑**一个具体的本机地址**，`0.0.0.0` 会被直接拒绝：
+
+```
+webserver: host "0.0.0.0" is an unspecified (wildcard) address, which is not supported:
+binding every interface would expose remote code execution to the network;
+bind one concrete IPv4 or IPv6 address of a local interface instead
+```
+
+所以对外发布不能只靠改个配置。本插件搭了三段，从外到内：
+
+```
+浏览器 ──▶ publicPort（0.0.0.0，本插件）
+              │  白名单在这里
+              ▼
+           password gate（127.0.0.1，本插件）
+              │  密码门在这里
+              ▼
+           Web 构建（127.0.0.1:port，DSH 自己）
+```
+
+`publicPort` 留 0 就只有密码门，没有对外监听 —— 密码门自己也没有意义，
+所以**密码为空时连密码门都不启动**，Web 构建保持仅本机。
+
+### 密码门：口令从不传输
+
+Web 界面的凭据是一个 `?token=…` 的 launch token，它在 URL 里，任何能连上端口的人都能抄走。
+密码门把它换成「只有知道口令的人才能拆开的信封」：
+
+```
+浏览器                                    密码门
+  │ 生成 16 字节随机 salt
+  │  GET /api/envelope?salt=…&iterations=…
+  │ ─────────────────────────────────────▶
+  │                              把它和 token 一起
+  │                              用 PBKDF2(口令, salt) 派生出的密钥
+  │                              做 AES-256-CTR + HMAC-SHA256
+  │ ◀─────────────────────────────────────  { iv, ciphertext, tag, iterations }
+  │
+  │ 本地用同一个口令算出同一把密钥，验证 tag，解密，拿到 token
+  │ location.replace('/?token=…')  ← DSH 原生流程从这里开始
+  ▼
+```
+
+口令**只**存在于这台机器的 `cordis.patch.yml` 里，请求里没有它、响应里也没有它。
+错误口令解不开（tag 验不过），改过的密文也解不开。
+
+浏览器侧的密码学是 `browser-crypto.js` 里手写的一份 —— 因为 `http://192.168.1.5:39001`
+不是安全上下文，`crypto.subtle` 在那里**根本不存在**。它实现了 SHA-256、HMAC-SHA256、
+PBKDF2 与 AES-256-CTR，`node test/browser-crypto.test.mjs` 用固定向量把它和 `node:crypto`
+逐项对齐（共 35 项）。
+
+### 反向代理：为什么必须有它
+
+DSH 的请求围栏同时比对 `Host` 与 `Origin`，只认 loopback 与它自己声明的 bind 地址。
+从局域网进来的请求两者都是外部地址，实测返回 **403 forbidden**：
+
+```
+经代理，只改写 Host               → /api 403
+经代理，同时改写 Host 与 Origin   → /api 401（穿过了围栏，落到鉴权）
+```
+
+`socat` 只是 TCP 转发，改不了 HTTP 头，所以这一段必须是 HTTP 反向代理。
+`gateway.js` 只改写**指向它自己**的 `Origin`/`Referer`：外来 origin 原样透传，
+交给 Web 构建自己的跨域围栏去拒绝 —— 无条件改写会把跨站请求洗成同源。
+
+### 对外监听：socat 或内置 relay
+
+有 `socat` 就用它（`TCP4-LISTEN:<port>,fork,reuseaddr`，可带 `range=` 做 ACL），
+没有就用 `node:net` 的内置 relay，两者行为一致、都绑 `0.0.0.0`。
+
+`socat` 的多个 `range=` 是 **AND** 不是 OR —— 写成 `range=10.0.0.0/8,range=127.0.0.0/8`
+之后没有地址能同时落在两个网段里，所有连接都会被拒。所以：**只列一个网段时用 socat，
+列了多个就用 relay**（它的匹配器是 OR）。
+
+### 白名单与 `forceProxy`
+
+`acl` 支持 IPv4 与 `addr/bits`，空格、逗号、分号都能当分隔符。
+写了一份名单时，**`127.0.0.0/8` 会被自动加上**，否则你会在命名了局域网网段的瞬间
+把自己锁在自己的密码门外面。`forceProxy` 关掉这个例外，让名单对本机同样生效。
+
+> [!WARNING]
+> 只写 `acl` 而不写 `forceProxy`，本机永远能进；反过来，打开 `forceProxy` 却没有
+> 一条覆盖本机的网段，浏览器会连自己都打不开。这是唯一能把自己锁死的组合。
+
+### 实测
+
+在 `DSH_HOME=/tmp/dshv2` 的临时 profile 上跑的（端口 40310 是 Web 构建，40311 是对外口）：
+
+```
+GET  http://192.168.1.178:40311/login                  → 200（密码表单）
+GET  http://192.168.1.178:40311/api/envelope?salt=…    → 200（信封）
+     解开信封                                          → token 与 dsh web 打印的一致
+GET  http://192.168.1.178:40311/?token=…               → 200（44 KB 的 boot HTML）
+GET  http://192.168.1.178:40311/（带 cookie）           → 200
+GET  http://192.168.1.178:40311/desktop-web/status     → 200 {"mode":"web",…}
+GET  http://192.168.1.178:40311/（不带 token 也不带 cookie） → 401
+```
+
+`/desktop-web/status` 是给设置页用的只读路由 —— 它跑在浏览器里，看不到 `profileContext`，
+也没有别的渠道知道密码门到底起没起来。
+
+---
+
 ## URL 必须带 token
 
 DSH 的 Web 界面是带鉴权的。`@deepseek-ai/dsh-client-connection` 会用 `?token=<launch token>`
@@ -314,10 +431,15 @@ dsh plugin --profile desktop add <本目录路径>
 | 键 | 默认值 | 含义 |
 | --- | --- | --- |
 | `openBrowser` | `true` | 用默认浏览器打开带鉴权的 URL，与手敲 `dsh web` 一致。设 `false` 则只记录 URL。 |
-| `port` | `0` | `0` 表示自动选空闲端口；写数字则固定端口。可在设置页修改。 |
-| `sharedProfile` | `false` | 实验性 —— 让 Web 端启动在桌面端 Profile 上。可在设置页修改。 |
+| `port` | `0` | Web 构建自己监听的端口；`0` 表示自动选空闲端口。web Profile 下由宿主负责，本项停用。 |
+| `sharedProfile` | `false` | 实验性 —— 让 Web 端启动在桌面端 Profile 上。 |
+| `gatePort` | `0` | 密码门监听的本机端口；`0` 表示自动选。 |
+| `publicPort` | `0` | 对外发布的端口，绑在 `0.0.0.0`；`0` 表示不对外，保持仅本机。 |
+| `password` | `''` | 密码门的口令。留空即关闭对外发布。 |
+| `acl` | `''` | 允许连入的 IPv4 地址或 CIDR，用空格/逗号/分号分隔。留空表示不限制。 |
+| `forceProxy` | `false` | 白名单是否也约束本机；默认本机始终放行。 |
 
-`port` 与 `sharedProfile` 是 volatile 字段，设置页写入时不会重启插件；`openBrowser` 会重启该行。
+除 `openBrowser` 外都是 volatile 字段：设置页写入即时生效，不会重启插件行。
 
 在本 bundle 的 `cordis.patch.yml` 里改，或通过 GUI 的 **插件** 页、以及插件自己的设置页改。
 
@@ -329,22 +451,32 @@ dsh plugin --profile desktop add <本目录路径>
         openBrowser: false
         port: 3080
         sharedProfile: false
+        gatePort: 39000        # 密码门（仅本机）
+        publicPort: 39001      # 对外发布
+        password: '换掉这一串'
+        acl: '192.168.0.0/16 10.0.0.0/8'
+        forceProxy: false
 ```
 
 ---
 
 ## 依赖条件
 
-- DeepSeek Harness **桌面端**（其它 profile 下插件完全不动作）。
-- `$DSH_INSTALL_DIR`，或标准安装目录结构，用于定位 `dsh-desktop-host/lib/cli.js`。
-- 插件模块本身需要 Node ≥ 20（桌面端宿主已自带）。
+- DeepSeek Harness **桌面端**或 **web 端**（其它 profile 下插件完全不动作）。
+- 桌面端下需要 `$DSH_INSTALL_DIR`，或标准安装目录结构，用于定位 `dsh-desktop-host/lib/cli.js`；
+  web 端不需要它 —— 那里由宿主自己启动 Web 构建，插件只负责密码门与转发。
+- 插件模块本身需要 Node ≥ 20（宿主已自带）。
+- 想让内置 relay 之外还多一个选择，可以装 `socat`；没有它也能用。
 
 ---
 
 ## 关闭
 
-禁用该 bundle 即可。额外的 Web 服务器会停止；桌面端窗口和它自己的 GUI
+禁用该 bundle 即可。额外的 Web 服务器、密码门与对外监听一起停止；桌面端窗口和它自己的 GUI
 （按当前运行情况是 `http://127.0.0.1:60415`）不受影响 —— 它们本来就不是同一个进程。
+
+只想关掉对外发布、保留本机：把 `password` 清空，或把 `publicPort` 设回 `0`。
+两者都不需要重启 —— 它们都是 volatile 字段。
 
 ---
 
@@ -354,12 +486,16 @@ dsh plugin --profile desktop add <本目录路径>
 dsh-desktop-web/
 ├── package.json          # bundle 清单：dsh.bundle.patch、dsh.client、exports、files
 ├── cordis.patch.yml      # 插入 `desktop-autoweb` 行及其配置
-├── index.js              # 宿主侧：启动 Web 构建
+├── index.js              # 宿主侧：启动 Web 构建、装配密码门与转发
+├── gateway.js            # 密码门：反向代理 + AES 信封
+├── forwarder.js          # 对外监听：socat，或内置 relay
+├── browser-crypto.js     # 浏览器侧纯 JS 的 SHA-256/PBKDF2/AES-256-CTR
 ├── client.js             # 浏览器侧：设置页
 ├── icon.svg              # ≤256 KiB，已在 files 与 exports 中声明
 ├── locale/
 │   ├── en.json           # 插件页显示的 meta.title / meta.description
 │   └── zh.json
+├── test/                 # 零依赖自测：node test/*.test.mjs
 ├── README.md             # 本文件
 ├── README-en-us.md       # 英文说明
 ├── LICENSE               # MIT

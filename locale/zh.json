@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "桌面端自动启动网页版",
-    "description": "在桌面端启动时运行一次 `dsh web`（即你手动执行的同一条命令），把网页版 DeepSeek Harness 跑起来。当运行中的 profile 为 `desktop` 时，插件以独立进程启动一个 `dsh web`，自动选择空闲本地端口，并把带鉴权 token 的 URL 写入 `$DSH_HOME/desktop-autoweb.url`，同时在日志打印 `desktop-autoweb: web build listening at <url>`。不带 token 访问会返回 401，请使用记录下来的完整 URL。关闭此插件即可停止这个额外的 Web 服务，桌面端窗口本身不受影响。"
+    "description": "在桌面端启动时运行一次 `dsh web`（即你手动执行的同一条命令），把网页版 DeepSeek Harness 跑起来；在 web Profile 下则接管这份已经跑起来的网页版。可以让它只在回环地址上待着，也可以把它发布到局域网或公网：先过一道密码门——访问令牌用你设置的密码做 AES 信封加密后交给浏览器，密码本身从不传输——再按来源白名单放行（IPv4 / CIDR，可选是否也约束本机）。带鉴权 token 的 URL 会写进 `$DSH_HOME/desktop-autoweb.url`，日志打印 `desktop-autoweb: web build listening at <url>`。不带 token 访问本机端口返回 401；从外部端口进入则先看到密码页。关闭此插件即可停掉额外进程、密码门与对外监听。"
   }
 }
