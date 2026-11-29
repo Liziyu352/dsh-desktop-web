@@ -548,11 +548,20 @@ dsh-desktop-web/
 │   ├── en.json           # meta.title / meta.description shown in Plugins
 │   └── zh.json
 ├── test/                 # zero-dependency tests: node test/*.test.mjs
+├── changelog/            # cause and fix of every repaired defect; 0011 lists hacks
 ├── README.md             # Chinese version (default)
 ├── README-en-us.md       # this file
 ├── LICENSE               # MIT
 └── .gitignore
 ```
+
+## Auditing, and hacks
+
+Every repaired defect has a record in [`changelog/`](changelog/) — the **cause and the reasoning behind the fix**, not a changelog of edits: symptom, root cause, why it stayed hidden, the fix, how it was verified, and the lesson. The point is that someone who has not read the code line by line can still judge whether a fix is right.
+
+`changelog/0011-hacks.md` is the **register of hacks still in use**. Hacks are allowed here, but a detour has to be explained in one of two places: a nearby comment saying why it goes the long way, or that register — which requires the **cost** and the **rejected alternatives**, not just a description. A detour with neither is treated as a defect.
+
+The tail of that file also lists constructs that looked suspicious, were checked, and turned out to be correct, so nobody has to re-litigate them.
 
 ## License
 

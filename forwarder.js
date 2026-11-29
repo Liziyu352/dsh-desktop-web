@@ -233,9 +233,14 @@ function startRelay(options) {
  * Pick a free TCP port.
  *
  * `socat` cannot report the ephemeral port it picked when asked for port 0, so
- * a wildcard choice is resolved here first and handed over as a number. The
- * gap between closing this probe and `socat` binding is microseconds, and the
- * only consequence of losing that race is a reported bind failure.
+ * a wildcard choice is resolved here first and handed over as a number.
+ *
+ * This is a known race, accepted deliberately: closing this probe releases the
+ * port, so another process can take it before `socat` binds. Losing it reports a
+ * bind failure and falls back to the relay — it cannot silently serve on the
+ * wrong port. The alternatives are worse: parsing `socat`'s own log for the port
+ * it chose is more brittle than the race, and refusing to start would break the
+ * meaning of port 0. Registered as H1 in `changelog/0011-hacks.md`.
  * @returns the port number.
  */
 function freePort() {
@@ -270,6 +275,12 @@ export async function startForwarder(options) {
 	// the list to apply to this machine as well.
 	// A list that already covers loopback needs no addition; adding it twice
 	// would also push the listener onto the relay for no reason.
+	//
+	// Adding loopback is a deliberate trade of strictness for reachability, not
+	// a technical necessity: without it, saving a LAN-only list would lock the
+	// operator out of the very settings page they typed it into. `forceProxy`
+	// is the way back to a literal list. Registered as H2 in
+	// `changelog/0011-hacks.md`.
 	const coversLoopback = ranges.some(({ range }) => range.bits <= LOOPBACK_RANGE.bits
 		&& ((LOOPBACK_RANGE.network & range.mask) >>> 0) === range.network)
 	const effective = ranges.length === 0 || options.forceProxy === true || coversLoopback
@@ -281,6 +292,10 @@ export async function startForwarder(options) {
 	// which is no address at all, and every connection is refused. One range
 	// therefore stays with `socat`; a list falls through to the relay, whose
 	// matcher is the OR the allowlist means.
+	//
+	// The visible consequence is that the same setting picks a different backend
+	// depending on how many ranges it names. That is why the reason is logged.
+	// Registered as H3 in `changelog/0011-hacks.md`.
 	if (effective.length > 1) {
 		log('forwarder: more than one range, so the built-in relay enforces the allowlist')
 		return startRelay({ listenPort, targetPort, ranges: effective, log })

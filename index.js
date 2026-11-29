@@ -14,7 +14,7 @@
  */
 
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readlinkSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readlinkSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir, networkInterfaces } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -53,6 +53,10 @@ function packageNameOf(dir) {
 
 /**
  * Walk up from a file until the enclosing package is the dsh installation.
+ *
+ * This is ordinary Node package lookup, not a search: a package owns every file
+ * beneath its directory, so the first manifest on the way up is *the* package
+ * that file belongs to. The hop limit only bounds a malformed tree.
  * @param file - a file inside the installation (the CLI entry, this module).
  * @returns the installation package directory, or undefined.
  */
@@ -68,55 +72,35 @@ function walkToDsh(file) {
 }
 
 /**
- * Every place the running installation may be found, most trustworthy first.
+ * The installation package the running process was started from.
  *
- * `DSH_INSTALL_DIR` is set by the shell environment that `dsh` exports, so it is
- * right whenever this process was started through that shell — but it is an
- * environment variable, and a person who runs `node … bin.ts web` by hand has no
- * such shell and therefore no such variable. The argv entry is then the only
- * fact available, and it names the real CLI file. The packaged fallback last
- * covers the Electron layout, where neither is knowable from inside the plugin.
- * @returns candidate installation directories.
- */
-function runtimeAnchorCandidates() {
-	const candidates = []
-	const fromEnv = process.env.DSH_INSTALL_DIR
-	if (fromEnv !== undefined && fromEnv !== '') candidates.push(fromEnv)
-
-	// `dsh` runs the CLI as `node --import tsx/esm <cli>/bin.ts`; the file in
-	// argv[1] is inside the installation either way, source or compiled.
-	if (process.argv[1] !== undefined) {
-		const fromArgv = walkToDsh(process.argv[1])
-		if (fromArgv !== undefined) candidates.push(fromArgv)
-	}
-
-	// This module is linked into a profile from a checkout beside the
-	// installation, so walking up from here finds it as well when the plugin and
-	// the runtime come from the same source tree.
-	const fromHere = walkToDsh(new URL(import.meta.url).pathname)
-	if (fromHere !== undefined) candidates.push(fromHere)
-
-	candidates.push(join(dirname(process.execPath), 'resources', 'app.asar', 'dsh', 'node_modules', ...DSH_PACKAGE_NAME.split('/')))
-	return [...new Set(candidates)]
-}
-
-/**
- * The package directory the running installation keeps its own modules in.
+ * Two facts identify it, and both are facts rather than preferences:
  *
- * This bundle is installed as a `link:`, so Node resolves its real path to a
- * checkout outside the profile and no `node_modules` sits above that path. The
- * installation is therefore the only anchor a shared package may come from —
- * which is also why this bundle declares no `dependencies` for anything the
- * installation already ships.
+ * 1. `DSH_INSTALL_DIR`, when it names a directory whose manifest really is
+ *    `@deepseek-ai/dsh`. The shell wrapper exports it, so it is present for any
+ *    `dsh` launched from that shell. It is checked against the manifest because
+ *    it is inherited by child processes and can outlive the checkout it named.
+ * 2. `process.argv[1]`, the file Node was invoked with. `dsh` runs the CLI as
+ *    `node --import tsx/esm <cli>/bin.ts`, in a development checkout or a
+ *    packaged runtime, so that file is inside the installation by construction.
  *
- * The first candidate that actually carries a dsh manifest wins; when none does
- * the first candidate is returned so the caller's own error names the path it
- * tried rather than this function failing earlier with a vaguer message.
- * @returns the `@deepseek-ai/dsh` package directory.
+ * Whichever answers first is the whole answer; there is no third guess here.
+ * The packaged `resources/app.asar` layout is *not* consulted because it cannot
+ * be verified from inside the plugin, and reaching for it is exactly the mistake
+ * that made this plugin report `settings unavailable` for two days — see
+ * `changelog/`.
+ *
+ * `@returns` the installation package directory, or undefined when neither fact
+ * holds (for example an Electron main process, whose argv is the app itself).
  */
 function installAnchor() {
-	const candidates = runtimeAnchorCandidates()
-	return candidates.find((dir) => packageNameOf(dir) === DSH_PACKAGE_NAME) ?? candidates[0]
+	const fromEnv = process.env.DSH_INSTALL_DIR
+	if (fromEnv !== undefined && fromEnv !== '' && packageNameOf(fromEnv) === DSH_PACKAGE_NAME) return fromEnv
+	if (process.argv[1] !== undefined) {
+		const fromArgv = walkToDsh(process.argv[1])
+		if (fromArgv !== undefined) return fromArgv
+	}
+	return undefined
 }
 
 /**
@@ -124,15 +108,12 @@ function installAnchor() {
  *
  * A bare `import … from '@deepseek-ai/schemastery'` fails here: Node normalizes
  * a linked plugin to its real path and then walks up from the checkout, which
- * has no `node_modules` at any level. Resolving through the installation anchor
- * reaches the copy the loader itself validates against, so the volatile fields
- * stay ordinary schemastery fields.
- *
- * Every candidate is tried, not only the first: the anchor that is right for
- * spawning the child is the installation package, while the copy Node can
- * resolve may be linked one level up (a development checkout shares
- * `vendor/schemastery` across all apps), and the two need not be the same
- * directory.
+ * has no `node_modules` at any level. Resolving through the installation does
+ * work, because `@deepseek-ai/dsh` declares schemastery as a dependency — so
+ * wherever that package resolves, schemastery resolves too. That invariant is
+ * why one attempt is enough and why this function does not sweep a list of
+ * candidate directories: a sweep would report success from a directory that is
+ * not the installation, which is the failure mode being guarded against.
  *
  * A missing schema is not fatal — Cordis skips validation entirely when a plugin
  * exports no `Config` — but the settings page derives its form from that schema,
@@ -140,21 +121,24 @@ function installAnchor() {
  * @returns the schemastery default export, or `undefined`.
  */
 function loadSchemastery() {
-	const failures = []
-	for (const candidate of runtimeAnchorCandidates()) {
-		try {
-			const resolveFrom = createRequire(join(candidate, 'package.json'))
-			const loaded = resolveFrom('@deepseek-ai/schemastery')
-			const schema = typeof loaded === 'function' ? loaded : loaded?.default
-			if (schema === undefined) throw new Error('the module exports no schema builder')
-			return schema
-		} catch (error) {
-			// Report the shortest useful form: `Cannot find module 'x' from <dir>`.
-			failures.push(`${candidate}: ${error.message}`)
-		}
+	const anchor = installAnchor()
+	if (anchor === undefined) {
+		console.error(
+			'desktop-autoweb: settings unavailable, the installation package is unknown: '
+			+ 'neither DSH_INSTALL_DIR nor the file in process.argv[1] leads to a @deepseek-ai/dsh manifest',
+		)
+		return undefined
 	}
-	console.error(`desktop-autoweb: settings unavailable, no candidate installation provides @deepseek-ai/schemastery\n  ${failures.join('\n  ')}`)
-	return undefined
+	try {
+		const resolveFrom = createRequire(join(anchor, 'package.json'))
+		const loaded = resolveFrom('@deepseek-ai/schemastery')
+		const schema = typeof loaded === 'function' ? loaded : loaded?.default
+		if (schema === undefined) throw new Error('the module exports no schema builder')
+		return schema
+	} catch (error) {
+		console.error(`desktop-autoweb: settings unavailable, ${anchor}: ${error.message}`)
+		return undefined
+	}
 }
 
 const z = loadSchemastery()
@@ -264,28 +248,53 @@ function field(config, key) {
 }
 
 /**
- * Locate the CLI entry the `dsh` shim runs, so the child starts exactly the way
- * `dsh web` would start it.
+ * The installation package directory, from the launcher's own report.
  *
- * The installation package ships its own CLI at `lib/bin.js`, and that entry is
- * the same file in both layouts — the packaged Desktop runtime and a development
- * checkout — so it is the first candidate. The Desktop host's wrapper is kept as
- * a fallback because it also provisions the bundled package manager, which
- * matters when the runtime has no `pnpm` on `PATH`. Its directory name differs
- * between the two layouts (`dsh-desktop-host` when packaged, `desktop-host` in
- * the checkout), so both spellings are tried.
+ * `ProfileContext.installAnchor` is documented as "absolute path of a file
+ * inside the dsh app package (its package.json)", decided by the launcher that
+ * resolved this profile. It is the authority — not an environment variable, not
+ * a walk — so everything that runs *inside* `apply` uses it.
+ *
+ * The module-level schema load cannot: `Config` is an export, so it must be
+ * built while this module is imported, before any context exists. That narrow
+ * window is the only place the fallbacks in `installAnchor` are still needed.
+ * @param profile - the `profileContext` service, when present.
+ * @returns the package directory, or undefined when the profile omits it.
+ */
+function anchorFromProfile(profile) {
+	const reported = profile?.installAnchor
+	if (typeof reported !== 'string' || reported === '') return undefined
+	// The field names a file, not a directory; its directory is the package.
+	const dir = reported.endsWith('package.json') ? dirname(reported) : reported
+	return packageNameOf(dir) === DSH_PACKAGE_NAME ? dir : undefined
+}
+
+/**
+ * Locate the CLI entry that `dsh` itself runs, so the child starts exactly the
+ * way the command line would start it.
+ *
+ * The installation package declares that entry in its own `bin` field
+ * (`@deepseek-ai/dsh` → `{ "dsh": "lib/bin.js" }`). Reading the declaration is
+ * the whole point: the `dsh` shim executes that file, so starting anything else
+ * would be starting a different program. It is also the only form that survives
+ * the two layouts — a packaged runtime and a development checkout both keep the
+ * entry at `lib/bin.js` relative to the package root.
+ *
+ * The Desktop host wrapper (`@deepseek-ai/dsh-desktop-host`) is deliberately not
+ * used. It exists to give the CLI a bundled package manager and the reserved
+ * `desktop` profile, neither of which a `web` child needs, and it also reads a
+ * `primary-runtime` payload that only the packaged application ships.
+ *
+ * @param anchor - the installation package directory.
  * @returns the CLI script path.
  */
-function desktopCliPath() {
-	const anchor = installAnchor()
-	const candidates = [
-		join(anchor, 'lib', 'bin.js'),
-		join(anchor, '..', 'dsh-desktop-host', 'lib', 'cli.js'),
-		join(anchor, '..', 'desktop-host', 'lib', 'cli.js'),
-	]
-	const found = candidates.find((candidate) => existsSync(candidate))
-	if (found !== undefined) return found
-	throw new Error(`no dsh CLI entry found; tried ${candidates.join(', ')}`)
+function cliEntry(anchor) {
+	const manifest = JSON.parse(readFileSync(join(anchor, 'package.json'), 'utf8'))
+	const declared = typeof manifest?.bin === 'string' ? manifest.bin : manifest?.bin?.dsh
+	if (typeof declared !== 'string') {
+		throw new Error(`${anchor} declares no dsh binary in its manifest`)
+	}
+	return join(anchor, declared)
 }
 
 /**
@@ -575,13 +584,16 @@ function pickReadyUrl(baseUrl, entries) {
 
 /**
  * Start one `dsh web` for this Desktop process.
+ *
+ * The anchor comes from `state`, resolved once in `apply` from the launcher's
+ * own `profileContext.installAnchor`. Nothing here guesses.
  * @param state - the process-lifetime runtime record.
  * @param config - row configuration from `cordis.patch.yml`.
  */
 function startServer(state, config) {
 	const port = Number(field(config, 'port') ?? 0)
 	const shared = field(config, 'sharedProfile') === true
-	const args = ['--expose-internals', desktopCliPath()]
+	const args = ['--expose-internals', cliEntry(state.anchor)]
 
 	if (shared) {
 		try {
@@ -703,6 +715,20 @@ export function apply(ctx, config = {}) {
 		shared: undefined,
 		mode,
 	})
+
+	// The launcher reports where its own package lives, so this is read here
+	// rather than re-derived at spawn time. Under `desktop` it is required: the
+	// child cannot be started without knowing which program to start, and saying
+	// so once is better than a spawn that fails with a path built from guesses.
+	const anchor = anchorFromProfile(profile)
+	if (anchor === undefined && mode === 'desktop') {
+		console.error(
+			'desktop-autoweb: not starting the Web build, the launcher reported no usable '
+			+ `installAnchor (got ${JSON.stringify(profile?.installAnchor)})`,
+		)
+		return
+	}
+	state.anchor = anchor
 	state.mode = mode
 	if (mode === 'desktop' && state.child === undefined) startServer(state, config)
 
@@ -717,7 +743,9 @@ export function apply(ctx, config = {}) {
 			// the ones that happen to be registered before this plugin, and fall
 			// back to a token-less base URL whenever the token listener comes
 			// later. The choice is therefore deferred by one turn of the event
-			// loop, once the whole emit has written into the same array.
+			// loop, once the whole emit has written into the same array. This is
+			// a consequence of `emit` being synchronous rather than a delay to
+			// tune; see H4 in `changelog/0011-hacks.md`.
 			setTimeout(() => {
 				void startGate(state, config, pickReadyUrl(baseUrl, entries))
 			}, 0)

@@ -1,23 +1,28 @@
 /**
- * Guard the installation anchor.
+ * Guard how this plugin finds the dsh installation it borrows from.
  *
- * The plugin is installed as a `link:` into a profile, so it has no
- * `node_modules` above it and can only borrow packages from the running dsh
- * installation. Finding that installation is therefore load-bearing twice: the
- * schema builder behind the settings page, and the CLI entry the Desktop child
- * is started with.
+ * The plugin is installed as a `link:` into a profile, so nothing above its
+ * checkout provides `node_modules`; every shared package — the schema builder
+ * behind the settings page, the CLI entry the Desktop child is started with —
+ * has to come from the installation. Finding that installation is therefore
+ * load-bearing, and getting it wrong is silent: the plugin loads, serves, and
+ * merely loses its settings page.
  *
- * The regression this locks down was reported as
- * `settings unavailable, Cannot find module '@deepseek-ai/schemastery'` after
- * the plugin had been working for days. The anchor used to be the environment
- * variable alone, falling back to the Electron archive layout. That variable is
- * exported by the shell wrapper, so it exists in a terminal but not in the
- * process that a person starts by hand — and not in the Desktop application
- * either. The anchor is now found by walking up from the running CLI entry, and
- * this file proves it works with no environment variable at all.
+ * Two resolutions are tested, because they have different authorities:
  *
- * The fixture is a synthetic installation under a temporary directory, so the
- * test does not depend on where dsh happens to be checked out on this machine.
+ * - `apply` runs with a context, so it reads `profileContext.installAnchor`, the
+ *   path the launcher itself resolved. That is the normal path and cannot be
+ *   wrong.
+ * - `Config` is an export, so the schema must be built while this module is
+ *   imported — before any context exists. That leaves environmental facts only,
+ *   which is where the reported bug lived.
+ *
+ * The fixture is a synthetic installation in a temporary directory, so these
+ * checks do not depend on where dsh happens to live on this machine, and one of
+ * them reproduces the reported failure: a process started by hand, with no
+ * `DSH_INSTALL_DIR` anywhere, must still find the installation — and when it
+ * genuinely cannot, it must say which facts it checked instead of printing a
+ * bare module error.
  */
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -29,11 +34,11 @@ const HERE = fileURLToPath(new URL('.', import.meta.url))
 const PLUGIN = join(HERE, '..', 'index.js')
 
 /**
- * A schemastery stand-in with the shape the plugin's `Config` uses.
+ * A schemastery stand-in with the shape `index.js` uses.
  *
- * Only the calls `index.js` makes are implemented, and every one of them returns
- * a chainable object so the schema can be written exactly as written in the
- * plugin. The point here is the resolution path, not validation.
+ * Only the calls the plugin makes are implemented, chained so the schema reads
+ * exactly as written in the plugin. The subject of these checks is resolution,
+ * not validation.
  */
 const SCHEMA_STUB = `
 const chain = () => {
@@ -44,7 +49,7 @@ const chain = () => {
   return node
 }
 // The real builder is a function that also carries the constructors as
-// properties, which is how the plugin uses it as \`z\`.
+// properties, which is how the plugin uses it as z.
 export default function schema() {
   return { object: () => ({ describe: () => ({}) }) }
 }
@@ -59,10 +64,10 @@ let checks = 0
 
 /**
  * Record one assertion.
- * @param {string} label - what is being asserted.
- * @param {boolean} ok - the outcome.
- * @param {string} [detail] - extra context printed on failure.
- * @returns {void}
+ * @param label - what is being asserted.
+ * @param ok - the outcome.
+ * @param detail - extra context printed on failure.
+ * @returns nothing.
  */
 function check(label, ok, detail = '') {
   checks += 1
@@ -72,16 +77,23 @@ function check(label, ok, detail = '') {
 }
 
 /**
- * Build a fake installation whose CLI entry sits where `dsh` would put it.
- * @returns the temporary root and the probe script path.
+ * Build a fake installation whose CLI entry sits where `dsh` puts it, and whose
+ * manifest declares that entry the way the real one does.
+ * @returns the temporary root plus the manifest and CLI paths.
  */
 function buildInstallation() {
   const root = mkdtempSync(join(tmpdir(), 'dsh-anchor-'))
   const dsh = join(root, 'node_modules', '@deepseek-ai', 'dsh')
   const schema = join(root, 'node_modules', '@deepseek-ai', 'schemastery')
-  mkdirSync(dsh, { recursive: true })
+  mkdirSync(join(dsh, 'lib'), { recursive: true })
   mkdirSync(schema, { recursive: true })
-  writeFileSync(join(dsh, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.0.0' }))
+  writeFileSync(join(dsh, 'package.json'), JSON.stringify({
+    name: '@deepseek-ai/dsh',
+    version: '0.0.0',
+    type: 'module',
+    bin: { dsh: 'lib/bin.js' },
+    dependencies: { '@deepseek-ai/schemastery': '0.0.0' },
+  }))
   writeFileSync(join(schema, 'package.json'), JSON.stringify({
     name: '@deepseek-ai/schemastery',
     version: '0.0.0',
@@ -90,59 +102,65 @@ function buildInstallation() {
     exports: { '.': './index.js' },
   }))
   writeFileSync(join(schema, 'index.js'), SCHEMA_STUB)
-  // The probe stands in for `apps/cli/src/bin.ts`: it lives inside the
-  // installation package, so argv[1] names the anchor.
-  const probe = join(dsh, 'bin.js')
-  writeFileSync(probe, `
-const plugin = await import(${JSON.stringify(PLUGIN)})
-const defined = plugin.Config !== undefined
-console.log(defined ? 'CONFIG_DEFINED' : 'CONFIG_MISSING')
-`)
-  return { root, probe }
+  return { root, dsh, cli: join(dsh, 'lib', 'bin.js') }
 }
 
 /**
- * Run the probe with a clean environment and an optional anchor override.
- * @param probe - the probe path, used as argv[1].
+ * Run a script with a clean environment plus the given entries.
+ * @param script - the script path, which becomes argv[1].
  * @param env - extra environment entries.
- * @returns combined stdout and stderr.
+ * @returns combined output and exit status.
  */
-function run(probe, env = {}) {
-  const result = spawnSync(process.execPath, [probe], {
+function run(script, env = {}) {
+  const result = spawnSync(process.execPath, [script], {
     encoding: 'utf8',
     env: { PATH: process.env.PATH ?? '', ...env },
   })
   return { out: `${result.stdout}${result.stderr}`, status: result.status }
 }
 
-const { root, probe } = buildInstallation()
+const { root, dsh } = buildInstallation()
+const outside = mkdtempSync(join(tmpdir(), 'dsh-outside-'))
 try {
-  // The reported failure: no DSH_INSTALL_DIR anywhere in the environment.
+  // 1. The reported failure. `dsh` started from a shell exports
+  //    DSH_INSTALL_DIR; a person running the CLI by hand does not, and the
+  //    plugin used to answer that with the Electron archive path.
+  const probe = join(dsh, 'lib', 'bin.js')
+  writeFileSync(probe, `
+const plugin = await import(${JSON.stringify(PLUGIN)})
+console.log(plugin.Config === undefined ? 'CONFIG_MISSING' : 'CONFIG_DEFINED')
+`)
   const bare = run(probe)
   check('finds the installation from the CLI entry alone', bare.out.includes('CONFIG_DEFINED'), bare.out.trim())
-  check('says nothing about schemastery when it resolved', !bare.out.includes('settings unavailable'), bare.out.trim())
+  check('does not report a missing schema when it resolved', !bare.out.includes('settings unavailable'), bare.out.trim())
+  check('exits cleanly', bare.status === 0, `status ${bare.status}`)
 
-  // A stale variable must not win over the entry Node was actually handed.
-  const stale = run(probe, { DSH_INSTALL_DIR: join(root, 'does-not-exist') })
+  // 2. An environment variable that outlived its checkout must not be believed.
+  //    It is inherited by children, so a stale value is a real possibility, and
+  //    the manifest is what decides.
+  const stale = run(probe, { DSH_INSTALL_DIR: join(outside, 'gone') })
   check('ignores an environment anchor that is not a dsh package', stale.out.includes('CONFIG_DEFINED'), stale.out.trim())
-  check('exits cleanly in both runs', bare.status === 0 && stale.status === 0, `status ${bare.status}/${stale.status}`)
 
-  // With neither, the failure has to name every path it tried rather than
-  // repeating the bare module error the user reported. The probe is written
-  // outside the fixture so that Node's own resolution cannot accidentally walk
-  // up into the fake installation and mask the report.
-  const orphanRoot = mkdtempSync(join(tmpdir(), 'dsh-orphan-'))
-  const orphan = join(orphanRoot, 'orphan.js')
+  // 3. With neither fact available the message must name what was checked. The
+  //    old one printed `Cannot find module '@deepseek-ai/schemastery'`, which
+  //    reads like a broken install rather than an anchor this plugin failed to
+  //    find — that message cost two days.
+  const orphan = join(outside, 'orphan.js')
   writeFileSync(orphan, `await import(${JSON.stringify(PLUGIN)})\n`)
-  try {
-    const lost = run(orphan, { DSH_INSTALL_DIR: join(orphanRoot, 'nowhere') })
-    check('reports each candidate when none is an installation', lost.out.includes('no candidate installation provides'), lost.out.trim())
-    check('names the unusable environment anchor in the report', lost.out.includes('nowhere'), lost.out.trim())
-  } finally {
-    rmSync(orphanRoot, { recursive: true, force: true })
-  }
+  const lost = run(orphan, { DSH_INSTALL_DIR: join(outside, 'nowhere') })
+  check('names both facts it relied on', lost.out.includes('DSH_INSTALL_DIR') && lost.out.includes('process.argv[1]'), lost.out.trim())
+  check('does not blame schemastery for a missing anchor', !lost.out.includes("Cannot find module '@deepseek-ai/schemastery'"), lost.out.trim())
+  check('still imports, with no settings page', lost.status === 0, `status ${lost.status}`)
+
+  // 4. A directory that carries the right manifest is accepted even when it is
+  //    not the checkout running this process — a packaged runtime is exactly
+  //    that case, and the manifest is the only thing distinguishable from
+  //    inside.
+  const adopting = run(probe, { DSH_INSTALL_DIR: dsh })
+  check('accepts an environment anchor that carries the dsh manifest', adopting.out.includes('CONFIG_DEFINED'), adopting.out.trim())
 } finally {
   rmSync(root, { recursive: true, force: true })
+  rmSync(outside, { recursive: true, force: true })
 }
 
 if (failures > 0) {

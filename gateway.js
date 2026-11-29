@@ -256,6 +256,12 @@ export function startGateway(options) {
 	 * cross-origin fence still rejects it. Rewriting every `Origin` would
 	 * launder a cross-site request into a same-origin one, so the incoming
 	 * `Host` is captured before it is replaced.
+	 *
+	 * Accepted consequence: because `Host` always names the loopback upstream,
+	 * the Web build's cookie loses its per-authority binding and becomes shared
+	 * across every external address that reaches this gate. That is tolerable
+	 * only because the envelope still guards entry; weakening it would turn this
+	 * into a security defect. Registered as H5 in `changelog/0011-hacks.md`.
 	 * @param headers - the incoming headers, as a mutable copy.
 	 */
 	const rewriteAuthorities = (headers) => {

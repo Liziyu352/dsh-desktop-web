@@ -40,6 +40,7 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
+    "changelog/*.md",
     "README.md",
     "README-en-us.md",
     "LICENSE"
