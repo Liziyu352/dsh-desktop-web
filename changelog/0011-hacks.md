@@ -165,6 +165,36 @@ if (new URL(headers.origin).host === publicAuthority) headers.origin = `http://$
 
 ---
 
+## H8 · 没有 `sec-fetch-mode` 时用 `Accept` 猜"这是导航"
+
+**位置**：`gateway.js` 的 `wantsPage()`
+**changelog**：[0012](0012-landing-redirect.md)
+
+```js
+const mode = request.headers['sec-fetch-mode']
+if (mode !== undefined) return mode === 'navigate'
+return (request.headers.accept ?? '').includes('text/html')
+```
+
+**是什么**：`sec-fetch-mode` 是现代浏览器自动加的请求头，`navigate` 明确表示"地址栏 / 点击链接"。没这个头时（旧浏览器、部分 WebView、人肉 curl），退而用 `Accept: text/html` 猜它是不是想看页面。
+
+**为什么留着**：只认 `sec-fetch-mode` 的话，老浏览器敲裸地址会直接拿到 401 "Connect to this Host"——正是 [0012](0012-landing-redirect.md) 要修的那个体验。用 `Accept` 兜底能让这些人也走到密码页。
+
+**代价**：
+
+- 这是**启发式判断**：一个 `Accept: text/html` 的 API 调用（例如某些客户端探测首页）会被 302 到 `/login`，拿到一张表单而不是 401。实际影响很小（该请求本来也会拿到 401 页面），但语义上确实是猜的。
+- 反向的漏判也存在：`curl` 默认 `Accept: */*`，会被当作非导航而直接代理 → 拿到 401。这不影响真实浏览器，只影响手工排查（`curl` 需要显式加 `-H 'Accept: text/html' -H 'sec-fetch-mode: navigate'` 才能看到 302）。
+
+**被否决的替代方案**：
+
+| 方案 | 否决理由 |
+| --- | --- |
+| 只认 `sec-fetch-mode` | 老浏览器/WebView 拿到 401 页面，等于 0012 没修 |
+| 用 `User-Agent` 判断 | UA 可伪造、且无法区分"导航"与"fetch 首页 HTML"，比 `Accept` 更差 |
+| 所有 `Accept: text/html` 的请求都 302 | 含 `fetch('/')` 的场景（前端确实会 fetch 根路径）会被打断 |
+
+---
+
 ## 未登记但曾被认为可疑、核查后判定为正当的写法
 
 避免后人重复怀疑，一并记录：

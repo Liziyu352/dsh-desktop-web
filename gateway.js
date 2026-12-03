@@ -39,6 +39,37 @@ const SALT_BYTES = 16
 const KEY_BYTES = 32
 
 /**
+ * The cookie the Web build sets once a token has been accepted.
+ *
+ * The name is `dsh-auth-` plus a hash of the authority, so the suffix is not a
+ * value this gateway computes — it only asks whether such a cookie is present.
+ * A request that carries none has never completed the form, and the gate sends
+ * it to the form instead of letting the Web build answer 401.
+ */
+const SESSION_COOKIE = /^dsh-auth-[A-Za-z0-9_-]{43}$/u
+
+/**
+ * Whether a request is a browser navigating to a page.
+ *
+ * Only `GET` navigation counts. Fetching an asset or calling the API without a
+ * session must still reach the Web build, because that is what produces the
+ * 401 the client code expects; answering those with a redirect would turn a
+ * recoverable state into a parse error.
+ *
+ * The `Accept` fallback is a guess for clients that send no fetch metadata —
+ * registered as H8 in `changelog/0011-hacks.md`.
+ * @param request - the incoming request.
+ * @returns true when a human clicked a link or typed the address.
+ */
+function wantsPage(request) {
+	if (request.method !== 'GET') return false
+	const mode = request.headers['sec-fetch-mode']
+	if (mode !== undefined) return mode === 'navigate'
+	// Browsers that send no fetch metadata still announce the HTML they accept.
+	return (request.headers.accept ?? '').includes('text/html')
+}
+
+/**
  * Derive the envelope keys from the password.
  *
  * The output is split in two: the leading 32 bytes drive AES-256-CTR, the
@@ -357,6 +388,32 @@ export function startGateway(options) {
 				title,
 			}))
 			return
+		}
+
+		// A browser that has not been through the form yet would otherwise be
+		// shown the Web build's own "Connect to this Host" page, which asks for
+		// a token the visitor cannot obtain — the whole point of this gate is
+		// that they never see one. Navigation is therefore redirected to the
+		// form, while everything else (API calls, assets, upgrades) is proxied
+		// untouched so the Web build keeps deciding what an unauthenticated
+		// request deserves.
+		//
+		// A navigation carrying `token` is the form's own hand-off and must be
+		// let through: it has no cookie yet either, so redirecting it would
+		// bounce the visitor straight back to the form forever.
+		if (wantsPage(incoming) && !new URL(path, 'http://gateway.invalid').searchParams.has('token')) {
+			const hasSession = (incoming.headers.cookie ?? '')
+				.split(';')
+				.some((entry) => SESSION_COOKIE.test(entry.trim().split('=')[0] ?? ''))
+			if (!hasSession) {
+				outgoing.writeHead(302, {
+					location: '/login',
+					'cache-control': 'no-store',
+					'referrer-policy': 'no-referrer',
+				})
+				outgoing.end()
+				return
+			}
 		}
 
 		// Everything else is the Web build, under the loopback authority.

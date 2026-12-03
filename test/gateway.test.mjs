@@ -166,6 +166,31 @@ try {
 	check('proxy keeps the path and query', seen?.url === '/?token=abc', `url=${seen?.url}`)
 	check('proxy returns the upstream body', proxied.body.includes('upstream /?token=abc'))
 
+	// A visitor who has not been through the form must see the form, not the
+	// Web build's own "Connect to this Host" page.
+	const navigating = { accept: 'text/html,application/xhtml+xml', 'sec-fetch-mode': 'navigate' }
+	const cold = await call(port, '/', { headers: navigating })
+	check('cold navigation redirects to the form', cold.status === 302, `status=${cold.status}`)
+	check('cold navigation targets /login', cold.headers.location === '/login', `location=${cold.headers.location}`)
+	check('cold navigation is not cached', cold.headers['cache-control'] === 'no-store')
+
+	// The form's own hand-off carries the token and no cookie yet; redirecting
+	// it would bounce the visitor back to the form forever.
+	const handoff = await call(port, '/?token=abc', { headers: navigating })
+	check('token hand-off is proxied', handoff.status === 200, `status=${handoff.status}`)
+
+	// With a session the navigation is the Web build's business again.
+	const session = { ...navigating, cookie: `dsh-auth-${'A'.repeat(43)}=x` }
+	const warm = await call(port, '/', { headers: session })
+	check('navigation with a session is proxied', warm.status === 200, `status=${warm.status}`)
+
+	// A request that is not a navigation keeps reaching the Web build, which is
+	// what produces the 401 the client code knows how to handle.
+	const fetching = await call(port, '/', { headers: { accept: 'application/json', 'sec-fetch-mode': 'cors' } })
+	check('non-navigation is not redirected', fetching.status === 200, `status=${fetching.status}`)
+	const asset = await call(port, '/assets/app.js', { headers: { accept: '*/*' } })
+	check('asset request is not redirected', asset.status === 200, `status=${asset.status}`)
+
 	// The cookie name matches the rule the Web build uses.
 	check('cookie name is derived from the authority', cookieName('127.0.0.1:3080') === `dsh-auth-${Buffer.from(
 		// sha256 of the authority, base64url
