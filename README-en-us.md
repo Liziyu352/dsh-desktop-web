@@ -415,6 +415,21 @@ GET  http://192.168.1.178:40311/desktop-web/status     → 200 {"mode":"web",…
 GET  http://192.168.1.178:40311/ (no token, no cookie) → 401
 ```
 
+Navigation and API calls get different answers, deliberately. When a browser
+opens the address bar or follows a link (`GET` plus `sec-fetch-mode: navigate`)
+without a session and without `token`, it is **redirected to `/login`** instead
+of being shown the Web build's own "Connect to this Host" page — that page asks
+for a token the visitor has no way to obtain. API calls and static assets are
+still proxied untouched, so the Web build returns its own `401`, which is the
+state the client code knows how to handle.
+
+```
+GET  /            (navigation, no cookie, no token) → 302 → /login
+GET  /?token=…    (navigation, no cookie, the form's hand-off) → 303
+GET  /            (navigation, with a dsh-auth-* cookie) → 200
+GET  /            (sec-fetch-mode: cors)             → 401 (the Web build decides)
+```
+
 `/desktop-web/status` is a read-only route for the settings page: that page runs
 in a browser, cannot see `profileContext`, and has no other way to learn whether
 the gate is actually up.

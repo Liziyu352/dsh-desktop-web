@@ -375,6 +375,19 @@ GET  http://192.168.1.178:40311/desktop-web/status     → 200 {"mode":"web",…
 GET  http://192.168.1.178:40311/（不带 token 也不带 cookie） → 401
 ```
 
+**导航与 API 得到不同的回复**，这是刻意的。浏览器敲地址栏或点链接时
+（`GET` + `sec-fetch-mode: navigate`），没带会话也没带 `token` 的请求会被
+**302 到 `/login`**，而不是让你看到 Web 构建自己的 “Connect to this Host” 页面——
+那张页面要求你输入一个你根本拿不到的 token。API 调用与静态资源照旧直接转发，
+由 Web 构建回它自己的 `401`，前端代码认识那个状态。
+
+```
+GET  /            （导航、无 cookie、无 token）  → 302 → /login
+GET  /?token=…    （导航、无 cookie，表单交回来） → 303（放行，否则死循环）
+GET  /            （导航、带 dsh-auth-* cookie） → 200
+GET  /            （sec-fetch-mode: cors）       → 401（交给 Web 构建）
+```
+
 `/desktop-web/status` 是给设置页用的只读路由 —— 它跑在浏览器里，看不到 `profileContext`，
 也没有别的渠道知道密码门到底起没起来。
 
