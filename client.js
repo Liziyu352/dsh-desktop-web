@@ -1,28 +1,26 @@
 /**
- * dsh-desktop-web — the browser half.
+ * dsh-desktop-web —— 浏览器端。
  *
- * One settings page: the port the Web build should listen on, and the
- * experimental switch that boots that Web build over the Desktop profile
- * instead of the `web` one.
+ * 一个设置页：Web 构建应当监听的端口，以及一个实验性开关，用于让该 Web 构建
+ * 基于 Desktop profile 而非 `web` profile 启动。
  *
- * The page is a projection of the plugin's own volatile Config — it writes
- * through `configForms`, so persistence, validation and secret handling stay
- * with the Harness and this file only draws the two controls.
+ * 这个页面是本插件自身 volatile Config 的投影——它通过 `configForms` 写入，
+ * 因此持久化、校验和敏感信息处理都留在 Harness 一侧，本文件只绘制这两个控件。
  *
  * @module dsh-desktop-web/client
  */
 
 window.__ModuleLoader__.load({
-	// The module table keys every client bundle by its package name, so this id
-	// must stay equal to `package.json`'s name: the loader registers the row
-	// under the resolved package name and rejects a bundle that registers
-	// anything else (`loaded without registering "<package>"`).
+	// 模块表以包名作为每个 client bundle 的键，所以这个 id
+	// 必须与 `package.json` 的 name 保持一致：加载器以
+	// 解析出的包名注册该行，并拒绝注册成
+	// 其他名字的 bundle（`loaded without registering "<package>"`）。
 	id: '@liziyu352/dsh-desktop-web',
 	factory(require) {
 		const React = require('react')
 		const h = React.createElement
 
-		/** Locale namespace and the Loader entry id this page edits. */
+		/** 语言命名空间，以及本页所编辑的 Loader 条目 id。 */
 		const NS = 'dsh-desktop-web'
 		const ENTRY_ID = 'desktop-autoweb'
 
@@ -57,6 +55,9 @@ window.__ModuleLoader__.load({
 			aclInvalid: '只接受 IPv4 地址或 CIDR 网段。',
 			forceProxyTitle: '来源列表也约束本机',
 			forceProxyDescription: '默认本机（127.0.0.0/8）总被放行，即使来源列表里没有写它。开启后来源列表对本机同样生效——注意别把自己锁在外面。',
+			socatTitle: 'socat 路径',
+			socatDescription: '留空表示按 PATH 找 `socat`。装在非标准位置（Nix、conda、自编译）时填完整路径；填了不可执行的路径不会静默回退，日志会说明原因。',
+			socatInvalid: '需要一个存在的绝对路径，或者留空。',
 			statusReady: '密码门已就绪',
 			statusOff: '密码门未启动',
 			statusSocat: 'socat',
@@ -97,6 +98,9 @@ window.__ModuleLoader__.load({
 			aclInvalid: 'Only IPv4 addresses or CIDR blocks are accepted.',
 			forceProxyTitle: 'Apply the allowlist to this machine',
 			forceProxyDescription: 'By default loopback (127.0.0.0/8) is always let through, even when the allowlist does not name it. When on, the allowlist applies to this machine too — be careful not to lock yourself out.',
+			socatTitle: 'socat path',
+			socatDescription: 'Leave empty to look for `socat` on PATH. Set a full path when it lives somewhere unusual (Nix, conda, a local build); a path that is not executable falls back to the relay and says so in the log.',
+			socatInvalid: 'Needs an absolute path that exists, or nothing at all.',
 			statusReady: 'Gate ready',
 			statusOff: 'Gate stopped',
 			statusSocat: 'socat',
@@ -108,14 +112,14 @@ window.__ModuleLoader__.load({
 
 		const DICTIONARIES = { zh, en }
 
-		/** Last locale this plugin observed, used only by the defensive fallback. */
+		/** 本插件最近观察到的语言，仅用于防御性回退。 */
 		let activeLocale = 'en'
 
 		/**
-		 * Read a translated string for the locale the Host is showing.
-		 * @param locale - active locale id.
-		 * @param key - dictionary key.
-		 * @returns the translated text.
+		 * 按宿主当前显示的语言读取译文。
+		 * @param locale - 当前语言 id。
+		 * @param key - 字典键。
+		 * @returns 译文字符串。
 		 */
 		function translate(locale, key) {
 			const dictionary = DICTIONARIES[locale] ?? en
@@ -123,11 +127,10 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
-		 * Resolve the translate seat a component was rendered with, falling back to
-		 * the last locale this plugin observed so a component never throws when a
-		 * seat is missing.
-		 * @param t - the injected translate function, when the slot provided one.
-		 * @returns a translate function.
+		 * 解析组件渲染时传入的翻译函数；若未提供，则回退到
+		 * 本插件最近观察到的语言，确保缺少该 seat 时组件也不会抛错。
+		 * @param t - slot 提供的翻译函数（如果有）。
+		 * @returns 翻译函数。
 		 */
 		function translateSeat(t) {
 			if (typeof t === 'function') return t
@@ -135,9 +138,9 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
-		 * Follow one configuration form.
-		 * @param form - the form controller, when the Host serves one.
-		 * @returns the current snapshot.
+		 * 跟进一个配置表单。
+		 * @param form - 宿主提供的表单控制器（如果有）。
+		 * @returns 当前快照。
 		 */
 		function useFormSnapshot(form) {
 			const [snapshot, setSnapshot] = React.useState(() => form?.getSnapshot?.())
@@ -176,14 +179,14 @@ window.__ModuleLoader__.load({
 			}),
 			alert: { marginTop: '8px', color: 'var(--dsw-alias-label-error, #d43)', fontSize: '12px' },
 			hint: { marginTop: '12px', color: 'var(--dsw-alias-label-secondary)', fontSize: '12px', lineHeight: '18px' },
-			// The status line may carry a second line of reachable addresses.
+			// 状态行可能带有第二行，列出可访问的地址。
 			statusLine: { marginTop: '12px', color: 'var(--dsw-alias-label-secondary)', fontSize: '12px', lineHeight: '18px', whiteSpace: 'pre-line' },
 		}
 
 		/**
-		 * Read a port the operating system accepts.
-		 * @param text - the draft the user typed.
-		 * @returns the port, or undefined when the text is not one.
+		 * 读取一个操作系统能接受的端口。
+		 * @param text - 用户输入的草稿文本。
+		 * @returns 端口号；文本不合法时返回 undefined。
 		 */
 		function parsePort(text) {
 			const port = Number(String(text ?? '').trim())
@@ -191,13 +194,12 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
-		 * Read an allowlist of IPv4 addresses and CIDR blocks.
+		 * 读取由 IPv4 地址和 CIDR 网段组成的白名单。
 		 *
-		 * The forwarder parses the same text with the same rules; this copy exists
-		 * only so a typo is reported before it is saved, not after the listener
-		 * refuses to start.
-		 * @param text - the draft the user typed.
-		 * @returns the normalised text, or undefined when one entry is unusable.
+		 * 转发器用同样的规则解析这段文本；这里再解析一遍，只是为了在保存前
+		 * 就报告拼写错误，而不是等监听器启动失败后才发现。
+		 * @param text - 用户输入的草稿文本。
+		 * @returns 规范化后的文本；任一条目不可用返回 undefined。
 		 */
 		function parseAcl(text) {
 			const entries = String(text ?? '').trim().split(/[\s,;]+/u).filter((entry) => entry !== '')
@@ -213,10 +215,10 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
-		 * Track the write queue of one form so a row can show a busy state.
-		 * @param form - the form controller.
-		 * @param say - translate function.
-		 * @returns busy flag, last error and the commit helper.
+		 * 跟进某个表单的写入队列，使某一行能显示忙碌状态。
+		 * @param form - 表单控制器。
+		 * @param say - 翻译函数。
+		 * @returns 忙碌标志、最近的错误以及提交辅助函数。
 		 */
 		function useWriter(form, say) {
 			const [busy, setBusy] = React.useState(false)
@@ -236,12 +238,11 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
-		 * Poll the status route the host half serves.
+		 * 轮询宿主端提供的状态路由。
 		 *
-		 * The page needs two facts it cannot read from the form: which profile
-		 * this process booted (the Web port is meaningless under `web`) and
-		 * whether the gate and its listener are actually up.
-		 * @returns the last status payload, or undefined before the first answer.
+		 * 页面需要两个无法从表单得知的事实：本进程启动于哪个 profile
+		 * （在 `web` 下 Web 端口没有意义），以及密码门和监听器是否真的起来了。
+		 * @returns 最近一次的状态载荷；首次响应前为 undefined。
 		 */
 		function useStatus() {
 			const [status, setStatus] = React.useState(undefined)
@@ -269,9 +270,9 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
-		 * Render one number row, which commits on Save or Enter.
-		 * @param props - form, configuration key, current value and copy keys.
-		 * @returns the row.
+		 * 渲染一个数字行，在点击保存或按回车时提交。
+		 * @param props - 表单、配置键、当前值以及文案键。
+		 * @returns 该行。
 		 */
 		function NumberRow({ form, name, value, disabled, titleKey, descriptionKey, invalidKey, t }) {
 			const say = translateSeat(t)
@@ -321,9 +322,9 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
-		 * Render one text row, which commits on Save or Enter.
-		 * @param props - form, configuration key, current value and copy keys.
-		 * @returns the row.
+		 * 渲染一个文本行，在点击保存或按回车时提交。
+		 * @param props - 表单、配置键、当前值以及文案键。
+		 * @returns 该行。
 		 */
 		function TextRow({ form, name, value, kind, placeholderKey, validate, invalidKey, titleKey, descriptionKey, t }) {
 			const say = translateSeat(t)
@@ -371,9 +372,9 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
-		 * Render one switch row.
-		 * @param props - form, configuration key, current value and copy keys.
-		 * @returns the row.
+		 * 渲染一个开关行。
+		 * @param props - 表单、配置键、当前值以及文案键。
+		 * @returns 该行。
 		 */
 		function ToggleRow({ form, name, checked, titleKey, descriptionKey, badgeKey, warningKey, last, t }) {
 			const say = translateSeat(t)
@@ -386,8 +387,8 @@ window.__ModuleLoader__.load({
 						badgeKey === undefined ? null : h('span', { style: styles.badge }, say(badgeKey)),
 					),
 					h('div', { style: styles.description }, say(descriptionKey)),
-					// The caution belongs to the feature, not to its current state: it
-					// stays visible whether the switch is on or off.
+					// 这条警示属于该功能本身，而非它的当前状态：
+					// 无论开关是开是关，它都保持可见。
 					warningKey === undefined ? null : h('div', { style: styles.warning }, say(warningKey)),
 					writer.error === undefined ? null : h('div', { role: 'alert', style: styles.alert }, writer.error),
 				),
@@ -400,15 +401,14 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
-		 * Phrase the deployment the host reports.
+		 * 把宿主报告的部署状态组织成一句话。
 		 *
-		 * Three states matter: nothing is running, the gate is up but stays
-		 * loopback-only, and the gate is published. The middle one is worth its
-		 * own wording — a password with no outward port looks identical to a
-		 * working gate if the line only says "ready".
-		 * @param status - the last `/desktop-web/status` payload, when there is one.
-		 * @param say - the translate function.
-		 * @returns the status line.
+		 * 有三种状态需要区分：什么都没跑、密码门已起但仅监听回环、以及密码门已对外发布。
+		 * 中间那种值得单独措辞——如果只写「已就绪」，一个没有对外端口的密码门
+		 * 看起来会和正常工作的密码门一模一样。
+		 * @param status - 最近一次 `/desktop-web/status` 载荷（如果有）。
+		 * @param say - 翻译函数。
+		 * @returns 状态行文本。
 		 */
 		function describeStatus(status, say) {
 			if (status?.gatePort === null || status?.gatePort === undefined) return say('statusOff')
@@ -425,9 +425,9 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
-		 * The settings page itself.
-		 * @param props - values injected when the slot renders this component.
-		 * @returns the page.
+		 * 设置页本身。
+		 * @param props - slot 渲染该组件时注入的值。
+		 * @returns 页面。
 		 */
 		function Section({ form, t }) {
 			const say = translateSeat(t)
@@ -442,8 +442,8 @@ window.__ModuleLoader__.load({
 				)
 			}
 
-			// The Web port only means something when this row owns the child; under
-			// the `web` profile the host started the build this page is served from.
+			// Web 端口只有在这一行拥有子进程时才有意义；在
+			// `web` profile 下，宿主启动了本页所在的那个 Web 构建。
 			const webMode = status?.mode === 'web'
 
 			return h('div', { style: styles.page },
@@ -485,8 +485,20 @@ window.__ModuleLoader__.load({
 					titleKey: 'aclTitle', descriptionKey: 'aclDescription', t: say,
 				}),
 				h(ToggleRow, {
-					form, name: 'forceProxy', checked: value.forceProxy === true, last: true,
+					form, name: 'forceProxy', checked: value.forceProxy === true,
 					titleKey: 'forceProxyTitle', descriptionKey: 'forceProxyDescription', t: say,
+				}),
+				h(TextRow, {
+					form, name: 'socatPath', value: value.socatPath, kind: 'text',
+					validate: (text) => {
+						const next = String(text ?? '').trim()
+						// 浏览器里没有 `node:path`，所以只认两种明确的绝对路径写法：
+						// POSIX 的 `/…` 与 Windows 的 `C:\…` / `C:/…`。
+						if (next === '') return next
+						return /^\//u.test(next) || /^[A-Za-z]:[\\/]/u.test(next) ? next : undefined
+					},
+					invalidKey: 'socatInvalid',
+					titleKey: 'socatTitle', descriptionKey: 'socatDescription', t: say,
 				}),
 				h('p', { style: styles.statusLine }, describeStatus(status, say)),
 				h('p', { style: styles.hint }, say('urlHint')),
@@ -502,9 +514,9 @@ window.__ModuleLoader__.load({
 				if (forms === undefined || typeof forms.get !== 'function') return
 				const form = forms.get(ENTRY_ID)
 
-				// The nav label and the injected `t` are thunks: `settings.section`
-				// re-reads them on every projection, so resolving the active locale
-				// inside them follows a locale change without re-registering.
+				// 导航标签和注入的 `t` 都是 thunk：`settings.section`
+				// 在每次投影时都会重新读取它们，因此在其中解析当前语言
+				// 就能跟随语言切换，而无需重新注册。
 				const locale = () => {
 					activeLocale = ctx.locale?.getSnapshot?.().active ?? activeLocale
 					return activeLocale

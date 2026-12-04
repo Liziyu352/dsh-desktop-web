@@ -1,12 +1,10 @@
 /**
- * Exercise the password gate end to end against a stand-in for the Web build.
+ * 用 Web 构建的替身端到端演练密码门。
  *
- * The stand-in records the `Host` and `Origin` it receives, which is the whole
- * point of the gate: a request from a LAN address has to arrive at the Web
- * build under the loopback authority, or its fence rejects the call before the
- * token is even considered.
+ * 替身会记录它收到的 `Host` 和 `Origin`，这正是密码门的意义所在：来自局域网地址的
+ * 请求必须以回环 authority 到达 Web 构建，否则围栏会在 token 还没被考虑之前就拒绝调用。
  *
- * Run with `node test/gateway.test.mjs` (plain Node, no dependencies).
+ * 运行方式：`node test/gateway.test.mjs`（纯 Node，无依赖）。
  */
 
 import { createServer, request as httpRequest } from 'node:http'
@@ -29,7 +27,7 @@ function check(name, ok, detail = '') {
 	console.log(`FAIL ${name}${detail === '' ? '' : `\n${detail}`}`)
 }
 
-/** A stand-in for `dsh web` that echoes what it was asked and with what headers. */
+/** `dsh web` 的替身，回显它被请求了什么、带了什么头。 */
 function startUpstream() {
 	const seen = []
 	const server = createServer((incoming, outgoing) => {
@@ -46,7 +44,7 @@ function startUpstream() {
 	})
 }
 
-/** One HTTP request with explicit Host/Origin, mirroring what a browser sends. */
+/** 一次带显式 Host/Origin 的 HTTP 请求，模拟浏览器发送的内容。 */
 function call(port, path, options = {}) {
 	const { method = 'GET', host = `127.0.0.1:${port}`, origin, headers = {} } = options
 	return new Promise((resolve, reject) => {
@@ -60,7 +58,7 @@ function call(port, path, options = {}) {
 	})
 }
 
-/** 16 random bytes, base64, as the page would send them. */
+/** 16 个随机字节的 base64，就像页面会发送的那样。 */
 function makeSalt() {
 	const salt = new Uint8Array(16)
 	for (let index = 0; index < salt.length; index += 1) salt[index] = (index * 37 + 11) & 0xff
@@ -80,17 +78,36 @@ const gateway = await startGateway({
 const port = gateway.port
 
 try {
-	// The login page: present, no-store, and carrying the crypto inline.
+	// 登录页：存在、no-store，并且内联了密码学实现。
 	const page = await call(port, '/login')
 	check('login page 200', page.status === 200, `status=${page.status}`)
 	check('login page is html', (page.headers['content-type'] ?? '').startsWith('text/html'))
 	check('login page is no-store', page.headers['cache-control'] === 'no-store')
 	check('login page forbids framing', page.headers['x-frame-options'] === 'DENY')
-	check('login page inlines the crypto', page.body.includes('sealOpen') && page.body.includes('pbkdf2Sha256'))
+	check('login page loads the crypto separately', page.body.includes('/crypto.js'))
 	check('login page shows the title', page.body.includes('Test Harness'))
 	check('login page offers the password field', page.body.includes('type="password"'))
+	check('login page carries the gate config', page.body.includes('__GATE_CONFIG__'))
 
-	// A missing password disables the form and says so.
+	const crypto = await call(port, '/crypto.js')
+	check('crypto asset 200', crypto.status === 200, `status=${crypto.status}`)
+	check('crypto asset is javascript', (crypto.headers['content-type'] ?? '').startsWith('text/javascript'))
+	check('crypto asset defines the primitives', crypto.body.includes('sealOpen') && crypto.body.includes('pbkdf2Sha256'))
+
+	const css = await call(port, '/index.css')
+	check('stylesheet 200', css.status === 200, `status=${css.status}`)
+	check('stylesheet is css', (css.headers['content-type'] ?? '').startsWith('text/css'))
+
+	const behaviour = await call(port, '/main.js')
+	check('form script 200', behaviour.status === 200, `status=${behaviour.status}`)
+	check('form script does not duplicate the crypto', !behaviour.body.includes('pbkdf2Sha256'))
+
+	for (const missing of ['/index.html', '/static/main.js', '/gateway.js']) {
+		const probe = await call(port, missing, { headers: { cookie: `dsh-auth-${'A'.repeat(43)}=x` } })
+		check(`${missing} is not served from disk`, probe.body.includes('upstream'), `status=${probe.status}`)
+	}
+
+	// 缺少密码时，表单被禁用并有相应提示。
 	const bare = await startGateway({ port: 0, password: '', token: () => TOKEN, upstreamPort: upstream.port })
 	const barePage = await call(bare.port, '/login')
 	const bareEnvelope = await call(bare.port, '/api/envelope?salt=AAAAAAAAAAAAAAAAAAAAAA%3D%3D')
@@ -99,7 +116,7 @@ try {
 	check('no-password form is disabled', barePage.body.includes(' disabled'))
 	check('no-password envelope 503', bareEnvelope.status === 503, `status=${bareEnvelope.status}`)
 
-	// The envelope round trip.
+	// 信封的往返。
 	const salt = makeSalt()
 	const encoded = Buffer.from(salt).toString('base64')
 	const envelope = await call(port, `/api/envelope?salt=${encodeURIComponent(encoded)}&iterations=10000`)
@@ -133,7 +150,7 @@ try {
 	)
 	check('wrong password opens nothing', reopened === undefined, `opened=${String(reopened)}`)
 
-	// The salt must be exactly 16 bytes, and iterations must be clamped.
+	// 盐必须恰好 16 字节，轮数必须被限制。
 	const shortSalt = await call(port, '/api/envelope?salt=AAAA')
 	check('short salt rejected', shortSalt.status === 400, `status=${shortSalt.status}`)
 	const clamped = await call(port, `/api/envelope?salt=${encodeURIComponent(encoded)}&iterations=1`)
@@ -143,7 +160,7 @@ try {
 	const overFields = overClamped.status === 200 ? JSON.parse(overClamped.body) : undefined
 	check('iterations ceiling enforced', overFields?.iterations === 600000, `iterations=${overFields?.iterations}`)
 
-	// Cross-site requests are refused even though they carry no Origin.
+	// 跨站请求即使没有 Origin 也要被拒绝。
 	const crossSite = await call(port, `/api/envelope?salt=${encodeURIComponent(encoded)}`, { headers: { 'sec-fetch-site': 'cross-site' } })
 	check('cross-site envelope refused', crossSite.status === 403, `status=${crossSite.status}`)
 	const foreignOrigin = await call(port, `/api/envelope?salt=${encodeURIComponent(encoded)}`, { origin: 'http://evil.example' })
@@ -151,13 +168,13 @@ try {
 	const same = await call(port, `/api/envelope?salt=${encodeURIComponent(encoded)}`, { origin: `http://127.0.0.1:${port}` })
 	check('same Origin allowed', same.status === 200, `status=${same.status}`)
 
-	// Before the Web build prints its URL there is nothing to seal.
+	// Web 构建打印 URL 之前，没有东西可封。
 	token.value = ''
 	const pending = await call(port, `/api/envelope?salt=${encodeURIComponent(encoded)}`)
 	check('pending token 503', pending.status === 503, `status=${pending.status}`)
 	token.value = TOKEN
 
-	// Proxy path: Host and Origin are rewritten to the loopback authority.
+	// 代理路径：Host 和 Origin 被改写为回环 authority。
 	const proxied = await call(port, '/?token=abc', { host: '10.51.123.216:39000', origin: 'http://10.51.123.216:39000' })
 	const seen = upstream.seen[upstream.seen.length - 1]
 	check('proxy passes the request through', proxied.status === 200, `status=${proxied.status}`)
@@ -166,34 +183,42 @@ try {
 	check('proxy keeps the path and query', seen?.url === '/?token=abc', `url=${seen?.url}`)
 	check('proxy returns the upstream body', proxied.body.includes('upstream /?token=abc'))
 
-	// A visitor who has not been through the form must see the form, not the
-	// Web build's own "Connect to this Host" page.
+	// 没有凭据的访问者拿到的是一个说明该做什么的页面，
+	// 而不是 Web 构建自带的「Connect to this Host」——那个页面要一个他们拿不到的 token。
 	const navigating = { accept: 'text/html,application/xhtml+xml', 'sec-fetch-mode': 'navigate' }
 	const cold = await call(port, '/', { headers: navigating })
-	check('cold navigation redirects to the form', cold.status === 302, `status=${cold.status}`)
-	check('cold navigation targets /login', cold.headers.location === '/login', `location=${cold.headers.location}`)
-	check('cold navigation is not cached', cold.headers['cache-control'] === 'no-store')
+	check('cold visit is refused', cold.status === 401, `status=${cold.status}`)
+	check('cold visit explains the password page', cold.body.includes('前往密码页'), `body=${cold.body.slice(0, 80)}`)
+	check('cold visit is not cached', cold.headers['cache-control'] === 'no-store')
+	check('cold visit never reaches the Web build', !cold.body.includes('upstream'))
 
-	// The form's own hand-off carries the token and no cookie yet; redirecting
-	// it would bounce the visitor back to the form forever.
+	// 同一套拒绝不区分请求者想要什么：拿不到凭据就是拿不到。
+	for (const request of [
+		{ name: 'JSON fetch', headers: { accept: 'application/json', 'sec-fetch-mode': 'cors' } },
+		{ name: 'asset request', headers: { accept: '*/*' } },
+		{ name: 'POST', method: 'POST', headers: { accept: 'text/html' } },
+	]) {
+		const refused = await call(port, '/', request)
+		check(`${request.name} is refused too`, refused.status === 401, `status=${refused.status}`)
+		check(`${request.name} never reaches the Web build`, !refused.body.includes('upstream'))
+	}
+
+	// 表单自己的交接带着 token、却还没有 cookie，必须放行。
 	const handoff = await call(port, '/?token=abc', { headers: navigating })
 	check('token hand-off is proxied', handoff.status === 200, `status=${handoff.status}`)
 
-	// With a session the navigation is the Web build's business again.
-	const session = { ...navigating, cookie: `dsh-auth-${'A'.repeat(43)}=x` }
+	// 有了会话，一切都归 Web 构建处理。
+	const session = { cookie: `dsh-auth-${'A'.repeat(43)}=x` }
 	const warm = await call(port, '/', { headers: session })
-	check('navigation with a session is proxied', warm.status === 200, `status=${warm.status}`)
+	check('visit with a session is proxied', warm.status === 200, `status=${warm.status}`)
+	const warmAsset = await call(port, '/assets/app.js', { headers: { ...session, accept: '*/*' } })
+	check('asset with a session is proxied', warmAsset.status === 200, `status=${warmAsset.status}`)
+	const otherCookie = await call(port, '/', { headers: { cookie: 'theme=dark' } })
+	check('an unrelated cookie is not a session', otherCookie.status === 401, `status=${otherCookie.status}`)
 
-	// A request that is not a navigation keeps reaching the Web build, which is
-	// what produces the 401 the client code knows how to handle.
-	const fetching = await call(port, '/', { headers: { accept: 'application/json', 'sec-fetch-mode': 'cors' } })
-	check('non-navigation is not redirected', fetching.status === 200, `status=${fetching.status}`)
-	const asset = await call(port, '/assets/app.js', { headers: { accept: '*/*' } })
-	check('asset request is not redirected', asset.status === 200, `status=${asset.status}`)
-
-	// The cookie name matches the rule the Web build uses.
+	// cookie 名与 Web 构建使用的规则一致。
 	check('cookie name is derived from the authority', cookieName('127.0.0.1:3080') === `dsh-auth-${Buffer.from(
-		// sha256 of the authority, base64url
+		// authority 的 sha256，base64url
 		(await import('node:crypto')).createHash('sha256').update('127.0.0.1:3080').digest(),
 	).toString('base64url')}`)
 } finally {

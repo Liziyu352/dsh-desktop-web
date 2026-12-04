@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<link rel="stylesheet" href="/index.css">
+</head>
+<body>
+<main class="card">
+	<h1>{{TITLE}}</h1>
+	<p class="hint">{{NOTICE}}</p>
+	<form id="login">
+		<label for="password">密码</label>
+		<input id="password" type="password" autocomplete="current-password" autofocus{{DISABLED}}>
+		<button id="submit" type="submit"{{DISABLED}}>继续</button>
+	</form>
+	<div id="error" role="alert"></div>
+	<div id="status"></div>
+</main>
+<script>window.__GATE_CONFIG__ = {{CONFIG}};</script>
+<script src="/crypto.js"></script>
+<script src="/main.js"></script>
+</body>
+</html>

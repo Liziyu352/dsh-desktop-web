@@ -1,14 +1,12 @@
 /**
- * The settings page's status line.
+ * 设置页的状态行。
  *
- * `describeStatus` is the only place that phrases the deployment, and it has
- * four distinct states — nothing running, gate up but loopback-only, gate
- * published through socat, gate published through the built-in relay. Getting
- * one of them wrong tells the reader their gate is running when it is not, so
- * each is asserted here by evaluating the function out of `client.js` without a
- * React runtime.
+ * `describeStatus` 是唯一组织部署措辞的地方，它有四种不同状态——什么都没跑、
+ * 密码门已起但仅回环、经 socat 对外发布、经内置中继对外发布。写错其中一种，
+ * 就会告诉读者密码门在跑而实际没跑，所以这里把函数从 `client.js` 中取出求值，
+ * 无需 React runtime，逐一断言。
  *
- * Run with `node test/settings.test.mjs`.
+ * 运行方式：`node test/settings.test.mjs`。
  */
 
 import { readFileSync } from 'node:fs'
@@ -19,12 +17,12 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const source = readFileSync(join(root, 'client.js'), 'utf8')
 
 /**
- * Evaluate one function declaration out of the browser bundle.
+ * 从浏览器 bundle 中求值出一个函数声明。
  *
- * The bundle is a `__ModuleLoader__` payload, not a module, so the function is
- * cut out by brace matching and rebuilt with `new Function`.
- * @param name - the function declaration to extract.
- * @returns the function.
+ * 这个 bundle 是 `__ModuleLoader__` 的载荷，不是模块，所以函数靠大括号配对切出，
+ * 再用 `new Function` 重建。
+ * @param name - 要提取的函数声明。
+ * @returns 该函数。
  */
 function extract(name) {
 	const marker = `function ${name}(`

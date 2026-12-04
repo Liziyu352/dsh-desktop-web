@@ -1,27 +1,24 @@
 /**
- * The browser half of the password envelope, kept as source text.
+ * 密码信封的浏览器端实现，以源码文本形式保存。
  *
- * A LAN origin served over plain HTTP is not a secure context, so
- * `crypto.subtle` is unavailable there and the login page cannot lean on Web
- * Crypto. This module therefore ships a small, self-contained implementation
- * of the primitives the envelope needs — SHA-256, HMAC-SHA256,
- * PBKDF2-HMAC-SHA256, AES-256 and CTR keystream — so the page behaves the same
- * on `http://192.168.x.x` as it would on `https://`.
+ * 通过纯 HTTP 提供的局域网来源不是安全上下文，因此那里没有 `crypto.subtle`，
+ * 登录页无法依赖 Web Crypto。所以本模块自带一套小巧、自包含的原语实现，
+ * 供信封使用——SHA-256、HMAC-SHA256、PBKDF2-HMAC-SHA256、AES-256 和 CTR 密钥流——
+ * 使页面在 `http://192.168.x.x` 上的行为与在 `https://` 上完全一致。
  *
- * The text is injected into the login page inside a classic script element and
- * is also loadable from Node for tests: `tests/browser-crypto.test.mjs` renders
- * it with `new Function` and checks every primitive against `node:crypto`
- * across random vectors.
+ * 这段文本以内联脚本的形式注入登录页，也可以在 Node 中加载用于测试：
+ * `tests/browser-crypto.test.mjs` 用 `new Function` 渲染它，并用随机向量把每个原语
+ * 与 `node:crypto` 逐一对照。
  *
  * @module dsh-desktop-web/browser-crypto
  */
 
 /**
- * Browser-global definitions: `sha256`, `hmacSha256`, `pbkdf2Sha256`,
- * `aesCtr` and `sealOpen`.
+ * 浏览器全局定义：`sha256`、`hmacSha256`、`pbkdf2Sha256`、
+ * `aesCtr` 和 `sealOpen`。
  *
- * Everything is expressed over `Uint8Array`; no primitive here allocates a
- * worker or depends on `window`, so the same text runs under Node.
+ * 所有运算都基于 `Uint8Array`；这里的原语既不分配 worker，也不依赖 `window`，
+ * 所以同一段文本在 Node 下也能运行。
  */
 export const BROWSER_CRYPTO_SOURCE = String.raw`
 var B64 = {
@@ -58,7 +55,7 @@ function rotr32(value, count) {
 	return (value >>> count) | (value << (32 - count));
 }
 
-/** One SHA-256 digest over bytes. */
+/** 对字节做一次 SHA-256 摘要。 */
 function sha256(bytes) {
 	var length = bytes.length;
 	var padded = new Uint8Array((((length + 9) + 63) >> 6) << 6);
@@ -101,7 +98,7 @@ function sha256(bytes) {
 	return digest;
 }
 
-/** Prepare the two HMAC pads for a key, so PBKDF2 can reuse them. */
+/** 为某个密钥准备两块 HMAC 垫块，供 PBKDF2 复用。 */
 function hmacPads(key) {
 	var normalized = key.length > 64 ? sha256(key) : key;
 	var inner = new Uint8Array(64);
@@ -114,7 +111,7 @@ function hmacPads(key) {
 	return { inner: inner, outer: outer };
 }
 
-/** HMAC-SHA256 through prepared pads. */
+/** 用预先准备好的垫块计算 HMAC-SHA256。 */
 function hmacWithPads(pads, message) {
 	var inner = new Uint8Array(64 + message.length);
 	inner.set(pads.inner);
@@ -125,12 +122,12 @@ function hmacWithPads(pads, message) {
 	return sha256(outer);
 }
 
-/** HMAC-SHA256 over bytes. */
+/** 对字节计算 HMAC-SHA256。 */
 function hmacSha256(key, message) {
 	return hmacWithPads(hmacPads(key), message);
 }
 
-/** PBKDF2-HMAC-SHA256; returns dkLen bytes. */
+/** PBKDF2-HMAC-SHA256；返回 dkLen 个字节。 */
 function pbkdf2Sha256(password, salt, iterations, dkLen) {
 	var pads = hmacPads(password);
 	var blocks = Math.ceil(dkLen / 32);
@@ -151,11 +148,9 @@ function pbkdf2Sha256(password, salt, iterations, dkLen) {
 }
 
 /*
- * The AES substitution box, spelled out rather than derived: deriving it at
- * load time needs careful GF(2^8) arithmetic, and a single slip there yields a
- * table that is self-consistent enough to look plausible while producing
- * ciphertext no other implementation agrees with. The literal table below is
- * checked against node:crypto by the test suite.
+ * AES 替换盒直接写出而不在运行时推导：在加载时推导它需要严谨的 GF(2^8) 运算，
+ * 一处小小的差错，就会得到一张看似自洽、却能产生任何其他实现都不认同的密文的表。
+ * 下面这张字面量表由测试套件对照 node:crypto 校验。
  */
 var AES_SBOX = new Uint8Array([
 	0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
@@ -180,7 +175,7 @@ function xtime(value) {
 	return ((value << 1) ^ (value & 0x80 ? 0x1b : 0)) & 0xff;
 }
 
-/** Expand a 32-byte key into 15 AES-256 round keys. */
+/** 把 32 字节密钥扩展为 15 组 AES-256 轮密钥。 */
 function aesExpandKey(key) {
 	var rounds = 15;
 	var words = 4 * rounds;
@@ -204,7 +199,7 @@ function aesExpandKey(key) {
 	return expanded;
 }
 
-/** Encrypt one 16-byte block in place-copy form. */
+/** 以复制后原地修改的形式加密一个 16 字节分组。 */
 function aesEncryptBlock(roundKeys, block) {
 	var state = new Uint8Array(block);
 	for (var i = 0; i < 16; i += 1) state[i] ^= roundKeys[i];
@@ -232,7 +227,7 @@ function aesEncryptBlock(roundKeys, block) {
 	return state;
 }
 
-/** AES-256-CTR keystream application; data is encrypted or decrypted alike. */
+/** 施加 AES-256-CTR 密钥流；数据加密与解密一视同仁。 */
 function aesCtr(key, iv, data) {
 	var roundKeys = aesExpandKey(key);
 	var counter = new Uint8Array(iv);
@@ -252,15 +247,14 @@ function aesCtr(key, iv, data) {
 	return output;
 }
 
-/** Derive the 64-byte AES+HMAC key material from the password and salt. */
+/** 由密码和盐派生出 64 字节的 AES+HMAC 密钥材料。 */
 function deriveKey(password, salt, iterations) {
 	var passwordBytes = new TextEncoder().encode(password);
 	return pbkdf2Sha256(passwordBytes, salt, iterations, 64);
 }
 
 /**
- * Decrypt one envelope: returns the token, or undefined when the password is
- * wrong or the payload was tampered with.
+ * 解开一个信封：返回 token；密码错误或载荷被篡改时返回 undefined。
  */
 function sealOpen(password, salt, iv, ciphertext, tag, iterations) {
 	var material = deriveKey(password, salt, iterations);

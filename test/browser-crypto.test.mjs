@@ -1,12 +1,11 @@
 /**
- * Cross-check the browser-side crypto against `node:crypto`.
+ * 用 `node:crypto` 交叉校验浏览器端密码学实现。
  *
- * The login page cannot use Web Crypto on a plain-HTTP LAN origin, so it ships
- * its own SHA-256 / HMAC / PBKDF2 / AES-256-CTR. These vectors keep that
- * reimplementation honest: every primitive is compared to the platform's, and
- * the envelope is checked for round trip, wrong password and tampering.
+ * 纯 HTTP 的局域网来源上登录页无法使用 Web Crypto，所以它自带 SHA-256 / HMAC /
+ * PBKDF2 / AES-256-CTR。这些向量让这份重新实现保持诚实：每个原语都与平台实现对照，
+ * 信封则检查往返、错误密码和篡改。
  *
- * Run with `node test/browser-crypto.test.mjs` (plain Node, no dependencies).
+ * 运行方式：`node test/browser-crypto.test.mjs`（纯 Node，无依赖）。
  */
 
 import { createHash, createHmac, pbkdf2Sync, randomBytes, createCipheriv } from 'node:crypto'
@@ -27,13 +26,13 @@ function check(name, ok, detail = '') {
 
 const hex = bytes => Buffer.from(bytes).toString('hex')
 
-// SHA-256, including both padding boundaries and a multi-block input.
+// SHA-256，覆盖两个填充边界以及多分组输入。
 for (const size of [0, 1, 55, 56, 63, 64, 65, 200, 1000]) {
 	const input = randomBytes(size)
 	check(`sha256 length=${size}`, hex(api.sha256(new Uint8Array(input))) === createHash('sha256').update(input).digest('hex'))
 }
 
-// HMAC with keys below, at and above the 64-byte block size.
+// HMAC，密钥长度小于、等于、大于 64 字节的分组大小。
 for (const keySize of [0, 1, 32, 64, 65, 100]) {
 	const key = randomBytes(keySize)
 	const message = randomBytes(77)
@@ -41,7 +40,7 @@ for (const keySize of [0, 1, 32, 64, 65, 100]) {
 	check(`hmac-sha256 keyLength=${keySize}`, hex(api.hmacSha256(new Uint8Array(key), new Uint8Array(message))) === expected)
 }
 
-// PBKDF2-HMAC-SHA256, including multi-block and multi-iteration cases.
+// PBKDF2-HMAC-SHA256，含多分组和多轮次的情况。
 for (const [length, iterations] of [[16, 1], [32, 1], [64, 1], [64, 2], [64, 10], [100, 3]]) {
 	const password = 'correct horse battery staple'
 	const salt = randomBytes(16)
@@ -50,7 +49,7 @@ for (const [length, iterations] of [[16, 1], [32, 1], [64, 1], [64, 2], [64, 10]
 	check(`pbkdf2 dkLen=${length} iterations=${iterations}`, actual === expected, `  expected ${expected}\n  actual   ${actual}`)
 }
 
-// AES-256-CTR against the platform cipher, straddling block boundaries.
+// AES-256-CTR 对照平台密码，跨越分组边界。
 for (const size of [0, 1, 15, 16, 17, 32, 100, 1000]) {
 	const key = randomBytes(32)
 	const iv = randomBytes(16)
@@ -61,7 +60,7 @@ for (const size of [0, 1, 15, 16, 17, 32, 100, 1000]) {
 	check(`aes-256-ctr length=${size}`, actual === expected, `  expected ${expected}\n  actual   ${actual}`)
 }
 
-// One raw block, so a broken S-box or MixColumns cannot hide behind CTR.
+// 单个原始分组，这样坏掉的 S-box 或 MixColumns 无法藏在 CTR 后面。
 const fipsKey = Buffer.from('000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f', 'hex')
 const fipsPlain = Buffer.from('00112233445566778899aabbccddeeff', 'hex')
 const ecb = createCipheriv('aes-256-ecb', fipsKey, null)
@@ -70,7 +69,7 @@ const fipsExpected = Buffer.concat([ecb.update(fipsPlain), ecb.final()]).toStrin
 const fipsActual = hex(api.aesEncryptBlock(api.aesExpandKey(new Uint8Array(fipsKey)), new Uint8Array(fipsPlain)))
 check('aes-256 single block (FIPS-197 C.3)', fipsActual === fipsExpected, `  expected ${fipsExpected}\n  actual   ${fipsActual}`)
 
-// The envelope itself: round trip, wrong password, tampered ciphertext.
+// 信封本身：往返、错误密码、被篡改的密文。
 const password = 'hunter2 with spaces'
 const salt = new Uint8Array(randomBytes(16))
 const iv = new Uint8Array(randomBytes(16))
@@ -86,7 +85,7 @@ const tampered = new Uint8Array(ciphertext)
 tampered[0] ^= 0x01
 check('envelope rejects tampered ciphertext', api.sealOpen(password, salt, iv, tampered, tag, iterations) === undefined)
 
-// Base64 is the wire format for every field of the envelope.
+// Base64 是信封每个字段的传输格式。
 const payload = new Uint8Array(randomBytes(48))
 check('base64 round trip', hex(api.B64.decode(api.B64.encode(payload))) === hex(payload))
 

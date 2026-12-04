@@ -1,9 +1,8 @@
 /**
- * Exercise the network listener: allowlist parsing, wildcard binding, and a
- * real connection through whichever backend is available on this machine.
+ * 演练网络监听器：白名单解析、通配绑定，以及经由本机可用后端的真实连接。
  *
- * Run with `node test/forwarder.test.mjs` (plain Node, no dependencies).
- * `socat` is used when installed; the built-in relay is checked either way.
+ * 运行方式：`node test/forwarder.test.mjs`（纯 Node，无依赖）。
+ * 装了 `socat` 就使用它；无论哪种情况都会检查内置中继。
  */
 
 import { createServer, connect } from 'node:net'
@@ -19,7 +18,7 @@ function check(name, ok, detail = '') {
 	console.log(`FAIL ${name}${detail === '' ? '' : `\n${detail}`}`)
 }
 
-// --- parsing ---------------------------------------------------------------
+// --- 解析 ---------------------------------------------------------------
 
 const sixteen = parseRange('192.168.0.0/16')
 check('CIDR parses', sixteen?.bits === 16 && sixteen?.network === 0xc0a80000, JSON.stringify(sixteen))
@@ -44,9 +43,9 @@ check('IPv4-mapped address unwrapped', allows('::ffff:192.168.5.4', parsed.range
 check('garbage address refused when a list exists', !allows('not-an-address', parsed.ranges))
 check('empty address refused when a list exists', !allows('', parsed.ranges))
 
-// --- listeners -------------------------------------------------------------
+// --- 监听器 -------------------------------------------------------------
 
-/** A target that echoes what it receives, standing in for the gate. */
+/** 一个把收到的内容原样回显的目标，充当密码门。 */
 function startEcho() {
 	const server = createServer((socket) => {
 		socket.on('data', (chunk) => socket.write(`ECHO:${chunk.toString('utf8')}`))
@@ -59,7 +58,7 @@ function startEcho() {
 	})
 }
 
-/** One round trip through a port. */
+/** 经由某个端口的一次往返。 */
 function roundTrip(port) {
 	return new Promise((resolve) => {
 		const socket = connect(port, '127.0.0.1')
@@ -80,6 +79,10 @@ function roundTrip(port) {
 	})
 }
 
+// 一条确定不可执行的路径：`startForwarder` 见到配置值不可执行时会退回中继，
+// 这正是需要覆盖的那条分支。
+const NO_SOCAT = '/nonexistent/socat-for-tests'
+
 const socat = findSocat()
 console.log(`note socat ${socat === undefined ? 'is not installed' : `found at ${socat}`}`)
 
@@ -91,19 +94,19 @@ for (const forced of socat === undefined ? ['relay'] : ['socat', 'relay']) {
 		targetPort: echo.port,
 		acl: '127.0.0.0/8',
 		log: (message) => notes.push(message),
-		...(forced === 'relay' ? { binary: null } : {}),
+		...(forced === 'relay' ? { socatPath: NO_SOCAT } : {}),
 	})
 	check(`${forced} backend selected`, forwarder.kind === forced, `kind=${forwarder.kind} notes=${notes.join(' | ')}`)
 	check(`${forced} reports a real port`, Number.isInteger(forwarder.port) && forwarder.port > 0, `port=${String(forwarder.port)}`)
 	check(`${forced} forwards a round trip`, (await roundTrip(forwarder.port)) === 'ECHO:hello')
 	await forwarder.stop()
-	// The port must actually be released, or a restart would collide with itself.
+	// 端口必须真的被释放，否则重启时会和自己冲突。
 	check(`${forced} releases its port`, (await roundTrip(forwarder.port)).startsWith('ERR') || (await roundTrip(forwarder.port)) === 'TIMEOUT')
 	await echo.close()
 }
 
-// A list of allowlisted ranges is an OR: `socat` reads repeated `range=`
-// options as AND, so a second entry must not narrow the listener to nothing.
+// 网段白名单是 OR：`socat` 把重复的 `range=`
+// 选项当 AND，所以第二个条目不能把监听器收窄到空集。
 for (const acl of ['127.0.0.0/8 10.0.0.0/8', '10.0.0.0/8,127.0.0.0/8']) {
 	const echo = await startEcho()
 	const notes = []
@@ -119,8 +122,8 @@ for (const acl of ['127.0.0.0/8 10.0.0.0/8', '10.0.0.0/8,127.0.0.0/8']) {
 	await echo.close()
 }
 
-// Loopback is added to a named allowlist, so the operator does not lock
-// themselves out of their own gate by naming only the LAN.
+// 具名白名单会被加上回环，这样操作者
+// 就不会因为只写了局域网而把自己锁在门外。
 for (const forced of socat === undefined ? ['relay'] : ['socat', 'relay']) {
 	const echo = await startEcho()
 	const forwarder = await startForwarder({
@@ -128,7 +131,7 @@ for (const forced of socat === undefined ? ['relay'] : ['socat', 'relay']) {
 		targetPort: echo.port,
 		acl: '10.0.0.0/8',
 		log: () => {},
-		...(forced === 'relay' ? { binary: null } : {}),
+		...(forced === 'relay' ? { socatPath: NO_SOCAT } : {}),
 	})
 	const result = await roundTrip(forwarder.port)
 	check(`${forced} keeps loopback reachable for a LAN-only allowlist`, result === 'ECHO:hello', `result=${result}`)
@@ -136,10 +139,10 @@ for (const forced of socat === undefined ? ['relay'] : ['socat', 'relay']) {
 	await echo.close()
 }
 
-// `forceProxy` withdraws that exception: the named list then governs this
-// machine too, and the local test client must be refused. The socat path logs
-// the refusal; the relay path drops the socket. Either way the round trip must
-// not complete.
+// `forceProxy` 撤销这个例外：具名列表此后也管理
+// 本机，本地测试客户端必须被拒绝。socat 路径会记录
+// 拒绝日志；中继路径则直接丢掉套接字。无论哪条路径，往返都
+// 不能完成。
 for (const forced of socat === undefined ? ['relay'] : ['socat', 'relay']) {
 	const echo = await startEcho()
 	const forwarder = await startForwarder({
@@ -148,7 +151,7 @@ for (const forced of socat === undefined ? ['relay'] : ['socat', 'relay']) {
 		acl: '10.0.0.0/8',
 		forceProxy: true,
 		log: () => {},
-		...(forced === 'relay' ? { binary: null } : {}),
+		...(forced === 'relay' ? { socatPath: NO_SOCAT } : {}),
 	})
 	const result = await roundTrip(forwarder.port)
 	check(`${forced} refuses loopback when forceProxy is on`, result !== 'ECHO:hello', `result=${result}`)

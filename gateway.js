@@ -1,100 +1,131 @@
 /**
- * dsh-desktop-web — the password gate in front of a loopback Web build.
+ * dsh-desktop-web —— 位于回环 Web 构建之前的密码门。
  *
- * The Web build authenticates with a launch token carried in the URL. That
- * token is only usable from a machine that can reach the server, so exposing
- * the port changes nothing about who may read it: anyone on the network can
- * connect, and a plaintext token in a URL is a credential anyone can copy.
+ * Web 构建用 URL 里的 launch token 做鉴权。那个 token 只有能连到服务器的机器才用得上，
+ * 所以把端口暴露出去并不会改变谁能读取它：网络上的任何人都能连接，而 URL 里的明文
+ * token 是谁都能复制的凭据。
  *
- * This module turns the token into something only a password holder can read.
- * The browser never receives the password-bound secret directly: it asks for
- * an envelope, derives the same key locally, and opens it. The password itself
- * is never transmitted, and no request here carries it.
+ * 本模块把 token 变成只有知道密码的人才能读到的东西。浏览器从不直接收到与密码绑定的
+ * 秘密：它请求一个信封，在本地派生出同样的密钥，然后解开信封。密码本身从不传输，
+ * 这里没有任何请求会携带它。
  *
- * The envelope is built on the server with `node:crypto`; the browser opens it
- * with the dependency-free implementation in `browser-crypto.js`, because a
- * LAN address such as `http://192.168.1.5:39000` is not a secure context and
- * `crypto.subtle` is unavailable there.
+ * 信封在服务端用 `node:crypto` 构造；浏览器用 `browser-crypto.js` 中零依赖的实现打开，
+ * 因为像 `http://192.168.1.5:39000` 这样的局域网地址不是安全上下文，那里没有
+ * `crypto.subtle`。
  *
  * @module dsh-desktop-web/gateway
  */
 
 import { createHash, createHmac, randomBytes, pbkdf2Sync, createCipheriv, timingSafeEqual } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { createServer, request as httpRequest } from 'node:http'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { BROWSER_CRYPTO_SOURCE } from './browser-crypto.js'
 
-/** PBKDF2 rounds the page and the server agree on. */
+/** 页面与服务端约定的 PBKDF2 轮数。 */
 const DEFAULT_ITERATIONS = 210_000
 
-/** Lower bound a client may ask for; below this the work factor is useless. */
+/** 客户端可以要求的最小轮数；低于此值，工作量因子就没有意义。 */
 const MIN_ITERATIONS = 10_000
 
-/** Upper bound a client may ask for; above this a page could stall the host. */
+/** 客户端可以要求的最大轮数；高于此值，页面可能拖垮宿主。 */
 const MAX_ITERATIONS = 600_000
 
-/** Bytes of salt the page must supply. */
+/** 页面必须提供的盐的字节数。 */
 const SALT_BYTES = 16
 
-/** Bytes in the AES-256 key and in the HMAC key. */
+/** AES-256 密钥与 HMAC 密钥各自的字节数。 */
 const KEY_BYTES = 32
 
 /**
- * The cookie the Web build sets once a token has been accepted.
+ * Web 构建在 token 被接受后设置的 cookie。
  *
- * The name is `dsh-auth-` plus a hash of the authority, so the suffix is not a
- * value this gateway computes — it only asks whether such a cookie is present.
- * A request that carries none has never completed the form, and the gate sends
- * it to the form instead of letting the Web build answer 401.
+ * 名字是 `dsh-auth-` 加上 authority 的哈希，所以后缀并不是本网关要计算的值——
+ * 它只关心是否存在这样一个 cookie。没有携带它的请求从未走完表单，
+ * 于是网关用说明页拒绝（页上有去表单的链接），而不是让 Web 构建回答 401。
+ * 这个启发式本身及其代价登记为 H6。
  */
 const SESSION_COOKIE = /^dsh-auth-[A-Za-z0-9_-]{43}$/u
 
 /**
- * Whether a request is a browser navigating to a page.
+ * 登录页资源所在的目录。
  *
- * Only `GET` navigation counts. Fetching an asset or calling the API without a
- * session must still reach the Web build, because that is what produces the
- * 401 the client code expects; answering those with a redirect would turn a
- * recoverable state into a parse error.
- *
- * The `Accept` fallback is a guess for clients that send no fetch metadata —
- * registered as H8 in `changelog/0011-hacks.md`.
- * @param request - the incoming request.
- * @returns true when a human clicked a link or typed the address.
+ * 用 `fileURLToPath` 而不是 `import.meta.dirname`：后者要 Node 20.11，
+ * 而 `engines` 承诺的是 20 起，不能为一行更短的写法把低版本用户挡在门外。
  */
-function wantsPage(request) {
-	if (request.method !== 'GET') return false
-	const mode = request.headers['sec-fetch-mode']
-	if (mode !== undefined) return mode === 'navigate'
-	// Browsers that send no fetch metadata still announce the HTML they accept.
-	return (request.headers.accept ?? '').includes('text/html')
+const STATIC_DIR = join(fileURLToPath(new URL('.', import.meta.url)), 'static')
+
+/**
+ * 登录页自己拥有的路径。
+ *
+ * 这是唯一不经过 Web 构建、也不要求会话的一组路径：表单必须在拿到 token 之前就能打开。
+ * 每个条目是"磁盘上的文件名 + 内容类型"，路径本身由 `gateway.js` 决定，不由磁盘决定。
+ */
+const STATIC_FILES = {
+	'/login': ['index.html', 'text/html; charset=utf-8'],
+	'/login/': ['index.html', 'text/html; charset=utf-8'],
+	'/index.css': ['index.css', 'text/css; charset=utf-8'],
+	'/main.js': ['main.js', 'text/javascript; charset=utf-8'],
 }
 
 /**
- * Derive the envelope keys from the password.
+ * 由 `browser-crypto.js` 生成的那一段脚本的路径。
  *
- * The output is split in two: the leading 32 bytes drive AES-256-CTR, the
- * trailing 32 authenticate the envelope. Deriving both from one PBKDF2 call
- * keeps the page to a single expensive computation.
- * @param password - the operator's password.
- * @param salt - the per-request salt the page chose.
- * @param iterations - PBKDF2 rounds.
- * @returns the 64-byte key material.
+ * 它不放在 `static/` 里：那段源码要被 `test/browser-crypto.test.mjs` 在 Node 下用
+ * 随机向量逐项对照 `node:crypto`，把同一份文本复制成静态文件等于制造两处真相。
+ */
+const CRYPTO_PATH = '/crypto.js'
+
+/**
+ * 读取一个登录页资源。
+ *
+ * 每次请求重新读盘，而不是启动时缓存：这些文件是给人增量修改的，
+ * 缓存会让"改完为什么没生效"变成新的谜。
+ * @param name - `static/` 下的文件名。
+ * @returns 文件内容。
+ */
+function readStatic(name) {
+	return readFileSync(join(STATIC_DIR, name))
+}
+
+/**
+ * 转义插入 HTML 模板的文本。
+ * @param text - 原始文本。
+ * @returns 可安全放进 HTML 的文本。
+ */
+function escapeHtml(text) {
+	return String(text)
+		.replaceAll('&', '&amp;')
+		.replaceAll('<', '&lt;')
+		.replaceAll('>', '&gt;')
+		.replaceAll('"', '&quot;')
+}
+
+/**
+ * 从密码派生信封密钥。
+ *
+ * 输出一分为二：前 32 字节驱动 AES-256-CTR，后 32 字节用于认证信封。
+ * 用一次 PBKDF2 调用同时派生两者，页面就只需做一次昂贵计算。
+ * @param password - 操作者的密码。
+ * @param salt - 页面选定的、每次请求不同的盐。
+ * @param iterations - PBKDF2 轮数。
+ * @returns 64 字节的密钥材料。
  */
 function derive(password, salt, iterations) {
 	return pbkdf2Sync(password, salt, iterations, KEY_BYTES * 2, 'sha256')
 }
 
 /**
- * Seal the launch token for one page, binding it to the salt the page chose.
+ * 为某个页面封住 launch token，并把它绑定到该页面选的盐上。
  *
- * The plaintext is `salt || token`, so a wrong password fails the constant-time
- * salt check after the tag check already rejected the envelope. Two independent
- * checks mean a page cannot be tricked into redirecting with a garbage token.
- * @param password - the operator's password.
- * @param salt - 16 bytes sent by the page.
- * @param token - the launch token to hide.
- * @param iterations - PBKDF2 rounds.
- * @returns the envelope fields, each base64.
+ * 明文是 `salt || token`，所以密码错误时，即便 tag 校验已先拒绝了信封，仍会再有
+ * 一次常量时间的盐校验失败。两道独立校验意味着页面不会被骗着用垃圾 token 跳转。
+ * @param password - 操作者的密码。
+ * @param salt - 页面发来的 16 个字节。
+ * @param token - 要隐藏的 launch token。
+ * @param iterations - PBKDF2 轮数。
+ * @returns 信封各字段，均为 base64。
  */
 function seal(password, salt, token, iterations) {
 	const material = derive(password, salt, iterations)
@@ -114,12 +145,12 @@ function seal(password, salt, token, iterations) {
 }
 
 /**
- * Reject a request that did not come from the page this gateway serves.
+ * 拒绝并非来自本网关所服务页面的请求。
  *
- * The page is served from the same origin, so a cross-site `Origin` is never
- * legitimate here. `sec-fetch-site` catches the navigations that omit `Origin`.
- * @param headers - the request headers.
- * @returns true when the request may proceed.
+ * 页面来自同源，所以跨站的 `Origin` 在这里绝不合法；
+ * `sec-fetch-site` 则捕获那些省略了 `Origin` 的导航。
+ * @param headers - 请求头。
+ * @returns 请求可以继续时返回 true。
  */
 function sameOrigin(headers) {
 	if (headers['sec-fetch-site'] === 'cross-site') return false
@@ -135,165 +166,78 @@ function sameOrigin(headers) {
 }
 
 /**
- * Render the login page.
+ * 渲染登录页。
  *
- * The crypto implementation is inlined rather than imported: the page must work
- * with no second request, and the Host fence in front of the Web build rejects
- * assets requested under an authority the deployment never declared.
- * @param options - page facts.
- * @returns the HTML document.
+ * 页面本体在 `static/index.html`，样式在 `static/index.css`，行为在 `static/main.js`，
+ * 这里只负责把三处占位换成这次请求的值。密码学那一段从 `BROWSER_CRYPTO_SOURCE`
+ * 走 `/crypto.js`，理由见 `CRYPTO_PATH`。
+ * @param options - 页面所需信息。
+ * @returns HTML 文档。
  */
-function renderPage(options) {
+function renderLogin(options) {
 	const { passwordSet, secure, title } = options
-	const disabled = passwordSet ? '' : ' disabled'
 	const notice = passwordSet
 		? '输入密码以继续。密码只在本页使用，不会发送到服务器。'
 		: '尚未在设置页设置密码，远程访问已关闭。'
-	return `<!doctype html>
+	const config = JSON.stringify({ iterations: DEFAULT_ITERATIONS, secure: secure === true })
+	return readStatic('index.html')
+		.toString('utf8')
+		.replaceAll('{{TITLE}}', escapeHtml(title))
+		.replaceAll('{{NOTICE}}', escapeHtml(notice))
+		.replaceAll('{{CONFIG}}', config)
+		.replaceAll('{{DISABLED}}', passwordSet ? '' : ' disabled')
+}
+
+/**
+ * 没有凭据时给出的回应。
+ *
+ * 它不猜测请求者想要 HTML 还是 JSON：过了这道门只有两种身份——拿着 token 交回凭据的，
+ * 和已经带着会话的。其余一概拒绝，并把该走的那一步说出来。
+ */
+const REFUSAL_PAGE = `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${title}</title>
-<style>
-:root { color-scheme: light dark }
-* { box-sizing: border-box }
-body {
-	margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
-	font: 15px/1.5 system-ui, -apple-system, "Segoe UI", "Noto Sans SC", sans-serif;
-	background: #f5f6f8; color: #1c1f23; padding: 24px;
-}
-@media (prefers-color-scheme: dark) { body { background: #16181c; color: #e6e8ea } .card { background: #1e2126 !important; border-color: #2c3036 !important } }
-.card {
-	width: 100%; max-width: 380px; background: #fff; border: 1px solid #e3e5e8;
-	border-radius: 12px; padding: 28px; box-shadow: 0 8px 28px rgb(0 0 0 / 6%);
-}
-h1 { margin: 0 0 6px; font-size: 17px; font-weight: 600 }
-p.hint { margin: 0 0 18px; font-size: 13px; opacity: .72 }
-label { display: block; font-size: 13px; margin-bottom: 6px; opacity: .85 }
-input {
-	width: 100%; padding: 10px 12px; font: inherit; border-radius: 8px;
-	border: 1px solid #cdd1d6; background: transparent; color: inherit;
-}
-@media (prefers-color-scheme: dark) { input { border-color: #34383f } }
-input:focus { outline: 2px solid #247bbf; outline-offset: 1px }
-button {
-	width: 100%; margin-top: 14px; padding: 10px 12px; font: inherit; font-weight: 600;
-	border: 0; border-radius: 8px; background: #247bbf; color: #fff; cursor: pointer;
-}
-button:disabled { opacity: .55; cursor: default }
-#error { margin-top: 12px; font-size: 13px; color: #d43; min-height: 18px }
-#status { margin-top: 12px; font-size: 12px; opacity: .65; min-height: 16px }
-</style>
+<title>需要密码</title>
+<link rel="stylesheet" href="/index.css">
 </head>
 <body>
 <main class="card">
-	<h1>${title}</h1>
-	<p class="hint">${notice}</p>
-	<form id="login">
-		<label for="password">密码</label>
-		<input id="password" type="password" autocomplete="current-password" autofocus${disabled}>
-		<button id="submit" type="submit"${disabled}>继续</button>
-	</form>
-	<div id="error" role="alert"></div>
-	<div id="status"></div>
+	<h1>需要密码</h1>
+	<p class="hint">这个端口只提供已登录的访问。先输入密码，拿到凭据后再打开原来的地址。</p>
+	<p class="hint"><a href="/login">前往密码页</a></p>
 </main>
-<script>${BROWSER_CRYPTO_SOURCE}</script>
-<script>
-(function () {
-	var form = document.getElementById('login')
-	var field = document.getElementById('password')
-	var button = document.getElementById('submit')
-	var errorBox = document.getElementById('error')
-	var statusBox = document.getElementById('status')
-	var iterations = ${DEFAULT_ITERATIONS}
-	var secure = ${secure ? 'true' : 'false'}
-
-	function say(message) { errorBox.textContent = message }
-	function status(message) { statusBox.textContent = message }
-
-	form.addEventListener('submit', async function (event) {
-		event.preventDefault()
-		var password = field.value
-		if (password === '') { say('请输入密码'); return }
-		say('')
-		button.disabled = true
-		status('正在请求信封…')
-		try {
-			var salt = crypto.getRandomValues(new Uint8Array(16))
-			var query = '?salt=' + encodeURIComponent(B64.encode(salt)) + '&iterations=' + iterations
-			var response = await fetch('api/envelope' + query, {
-				credentials: 'omit',
-				headers: { 'accept': 'application/json' },
-			})
-			if (!response.ok) throw new Error('服务器拒绝了信封请求（' + response.status + '）')
-			var envelope = await response.json()
-			status('正在用密码解密…')
-			var token = sealOpen(
-				password,
-				salt,
-				B64.decode(envelope.iv),
-				B64.decode(envelope.ciphertext),
-				B64.decode(envelope.tag),
-				envelope.iterations,
-			)
-			if (token === undefined) {
-				button.disabled = false
-				status('')
-				say('密码不正确')
-				return
-			}
-			status('正在跳转…')
-			// The form lives on /login; the Web build only accepts the token on
-			// the root path, so the path is replaced rather than kept.
-			var target = new URL('/', location.href)
-			target.protocol = secure ? 'https:' : 'http:'
-			target.search = ''
-			target.hash = ''
-			target.searchParams.set('token', token)
-			location.replace(target.href)
-		} catch (failure) {
-			button.disabled = false
-			status('')
-			say(failure && failure.message ? failure.message : String(failure))
-		}
-	})
-})()
-</script>
 </body>
-</html>`
-}
+</html>
+`
 
 /**
- * Start the gate.
+ * 启动密码门。
  *
- * All routes except `api/envelope` are proxied to the Web build with `Host` and
- * `Origin` rewritten to the loopback authority. That rewrite is what makes the
- * deployment work at all: the Web build's fence compares both headers against
- * the authorities it declared, and a request arriving from a LAN address names
- * an authority the loopback build never declared.
- * @param options - listener facts.
- * @returns a handle with the bound port and a stop function.
+ * 除 `api/envelope` 外的所有路由都被代理到 Web 构建，`Host` 和 `Origin` 被改写为
+ * 回环 authority。这次改写正是这套部署能工作的关键：Web 构建的围栏会把两个头与它
+ * 声明过的 authority 比对，而从局域网地址过来的请求带的是一个回环构建从未声明的
+ * authority。
+ * @param options - 监听器所需信息。
+ * @returns 带已绑定端口和停止函数的句柄。
  */
 export function startGateway(options) {
 	const { port, password, token, upstreamHost = '127.0.0.1', upstreamPort, title = 'DeepSeek Harness' } = options
 	const upstreamAuthority = `${upstreamHost}:${upstreamPort}`
 
 	/**
-	 * Rewrite one authority-bearing header to the loopback authority.
+	 * 把一个带 authority 的请求头改写为回环 authority。
 	 *
-	 * Only a header that already names this gateway's own origin is rewritten;
-	 * a foreign one is passed through untouched so the Web build's own
-	 * cross-origin fence still rejects it. Rewriting every `Origin` would
-	 * launder a cross-site request into a same-origin one, so the incoming
-	 * `Host` is captured before it is replaced.
+	 * 只改写本就指向本网关自身来源的头；外来的头原样透传，让 Web 构建自己的
+	 * 跨域围栏继续拒绝它。无条件改写所有 `Origin` 会把跨站请求洗成同源请求，
+	 * 所以在替换之前先保存进来的 `Host`。
 	 *
-	 * Accepted consequence: because `Host` always names the loopback upstream,
-	 * the Web build's cookie loses its per-authority binding and becomes shared
-	 * across every external address that reaches this gate. That is tolerable
-	 * only because the envelope still guards entry; weakening it would turn this
-	 * into a security defect. Registered as H5 in `changelog/0011-hacks.md`.
-	 * @param headers - the incoming headers, as a mutable copy.
+	 * 一个被接受的结果：由于 `Host` 始终指向回环上游，Web 构建的 cookie 失去了
+	 * 按 authority 绑定的特性，变成在所有能到达本网关的外部地址之间共享。
+	 * 这只有在信封仍然守住入口时才可接受；削弱这一点就会变成安全缺陷。
+	 * 在 `docs/hacks.md` 中登记为 H5。
+	 * @param headers - 进来的请求头，以可变副本形式传入。
 	 */
 	const rewriteAuthorities = (headers) => {
 		const publicAuthority = headers.host
@@ -374,49 +318,73 @@ export function startGateway(options) {
 			return
 		}
 
-		if (pathname === '/login' || pathname === '/login/') {
-			const secret = typeof password === 'function' ? password() : password
+		if (pathname === CRYPTO_PATH) {
+			const body = Buffer.from(BROWSER_CRYPTO_SOURCE, 'utf8')
 			outgoing.writeHead(200, {
-				'content-type': 'text/html; charset=utf-8',
+				'content-type': 'text/javascript; charset=utf-8',
+				'content-length': String(body.length),
+				'cache-control': 'no-store',
+			})
+			outgoing.end(body)
+			return
+		}
+
+		const asset = STATIC_FILES[pathname]
+		if (asset !== undefined) {
+			let body
+			try {
+				body = readStatic(asset[0])
+			} catch (error) {
+				outgoing.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
+				outgoing.end(`gateway: ${error.message}`)
+				return
+			}
+			if (asset[1].startsWith('text/html')) {
+				const secret = typeof password === 'function' ? password() : password
+				body = Buffer.from(renderLogin({
+					passwordSet: typeof secret === 'string' && secret !== '',
+					secure: false,
+					title,
+				}), 'utf8')
+			}
+			outgoing.writeHead(200, {
+				'content-type': asset[1],
+				'content-length': String(body.length),
 				'cache-control': 'no-store',
 				'referrer-policy': 'no-referrer',
 				'x-frame-options': 'DENY',
 			})
-			outgoing.end(renderPage({
-				passwordSet: typeof secret === 'string' && secret !== '',
-				secure: false,
-				title,
-			}))
+			outgoing.end(body)
 			return
 		}
 
-		// A browser that has not been through the form yet would otherwise be
-		// shown the Web build's own "Connect to this Host" page, which asks for
-		// a token the visitor cannot obtain — the whole point of this gate is
-		// that they never see one. Navigation is therefore redirected to the
-		// form, while everything else (API calls, assets, upgrades) is proxied
-		// untouched so the Web build keeps deciding what an unauthenticated
-		// request deserves.
+		// 到这里只剩两种正当身份：拿着 `token` 回来交接的浏览器，
+		// 和已经在先前某次访问中取得会话 cookie 的浏览器。
 		//
-		// A navigation carrying `token` is the form's own hand-off and must be
-		// let through: it has no cookie yet either, so redirecting it would
-		// bounce the visitor straight back to the form forever.
-		if (wantsPage(incoming) && !new URL(path, 'http://gateway.invalid').searchParams.has('token')) {
+		// 不再猜"这是不是导航"。猜错的代价是双向的：把导航认成资源调用，
+		// 访问者会看到 Web 构建自带的「Connect to this Host」页面——那个页面要一个
+		// 他们拿不到的 token；把资源调用认成导航，客户端代码会拿到一段 HTML
+		// 而不是它期待的 401，于是从可恢复状态变成解析错误。
+		// 与其在这两者之间挑一个更常见的错，不如对两者都说实话：
+		// 没有凭据就是没有凭据，给一个说明该做什么的页面。
+		const handedOver = new URL(path, 'http://gateway.invalid').searchParams.has('token')
+		if (!handedOver) {
 			const hasSession = (incoming.headers.cookie ?? '')
 				.split(';')
 				.some((entry) => SESSION_COOKIE.test(entry.trim().split('=')[0] ?? ''))
 			if (!hasSession) {
-				outgoing.writeHead(302, {
-					location: '/login',
+				outgoing.writeHead(401, {
+					'content-type': 'text/html; charset=utf-8',
 					'cache-control': 'no-store',
 					'referrer-policy': 'no-referrer',
+					'x-frame-options': 'DENY',
 				})
-				outgoing.end()
+				outgoing.end(REFUSAL_PAGE)
 				return
 			}
 		}
 
-		// Everything else is the Web build, under the loopback authority.
+		// 其余一切都属于 Web 构建，在回环 authority 之下。
 		const headers = { ...incoming.headers }
 		rewriteAuthorities(headers)
 		const upstream = httpRequest({
@@ -436,7 +404,7 @@ export function startGateway(options) {
 		incoming.pipe(upstream)
 	})
 
-	// WebSocket upgrades carry the same authority, so they get the same rewrite.
+	// WebSocket 升级携带同样的 authority，所以也做同样的改写。
 	server.on('upgrade', (incoming, socket) => {
 		const headers = { ...incoming.headers }
 		rewriteAuthorities(headers)
@@ -491,10 +459,10 @@ export function startGateway(options) {
 }
 
 /**
- * Constant-time string comparison, exported for the gateway tests.
- * @param a - first buffer.
- * @param b - second buffer.
- * @returns true when equal.
+ * 常量时间字符串比较，导出供网关测试使用。
+ * @param a - 第一个缓冲区。
+ * @param b - 第二个缓冲区。
+ * @returns 相等时返回 true。
  */
 export function sameBytes(a, b) {
 	if (a.length !== b.length) return false
@@ -502,10 +470,9 @@ export function sameBytes(a, b) {
 }
 
 /**
- * The cookie name the Web build would use for one authority, exported so the
- * gateway can be tested against the same naming rule.
- * @param authority - `host:port` as the browser sends it.
- * @returns the cookie name.
+ * Web 构建会为某个 authority 使用的 cookie 名，导出以便网关按同样的命名规则测试。
+ * @param authority - 浏览器发来的 `host:port`。
+ * @returns cookie 名。
  */
 export function cookieName(authority) {
 	return `dsh-auth-${createHash('sha256').update(authority).digest('base64url')}`

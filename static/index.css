@@ -1,0 +1,70 @@
+/* 密码门表单的样式。单独成文件，改写表单时不必碰任何 JavaScript。 */
+
+:root { color-scheme: light dark }
+
+* { box-sizing: border-box }
+
+body {
+	margin: 0;
+	min-height: 100vh;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	font: 15px/1.5 system-ui, -apple-system, "Segoe UI", "Noto Sans SC", sans-serif;
+	background: #f5f6f8;
+	color: #1c1f23;
+	padding: 24px;
+}
+
+.card {
+	width: 100%;
+	max-width: 380px;
+	background: #fff;
+	border: 1px solid #e3e5e8;
+	border-radius: 12px;
+	padding: 28px;
+	box-shadow: 0 8px 28px rgb(0 0 0 / 6%);
+}
+
+@media (prefers-color-scheme: dark) {
+	body { background: #16181c; color: #e6e8ea }
+	.card { background: #1e2126; border-color: #2c3036 }
+	input { border-color: #34383f }
+}
+
+h1 { margin: 0 0 6px; font-size: 17px; font-weight: 600 }
+
+p.hint { margin: 0 0 18px; font-size: 13px; opacity: .72 }
+
+label { display: block; font-size: 13px; margin-bottom: 6px; opacity: .85 }
+
+input {
+	width: 100%;
+	padding: 10px 12px;
+	font: inherit;
+	border-radius: 8px;
+	border: 1px solid #cdd1d6;
+	background: transparent;
+	color: inherit;
+}
+
+input:focus { outline: 2px solid #247bbf; outline-offset: 1px }
+
+button {
+	width: 100%;
+	margin-top: 14px;
+	padding: 10px 12px;
+	font: inherit;
+	font-weight: 600;
+	border: 0;
+	border-radius: 8px;
+	background: #247bbf;
+	color: #fff;
+	cursor: pointer;
+}
+
+button:disabled { opacity: .55; cursor: default }
+
+#error { margin-top: 12px; font-size: 13px; color: #d43; min-height: 18px }
+
+#status { margin-top: 12px; font-size: 12px; opacity: .65; min-height: 16px }

@@ -1,17 +1,13 @@
 /**
- * dsh-desktop-web — the listener that puts the Web build on the network.
+ * dsh-desktop-web —— 把 Web 构建暴露到网络上的监听器。
  *
- * The Harness Web server refuses to bind a wildcard address on purpose: binding
- * every interface at once would expose remote code execution to whatever
- * network the machine is attached to. So something else has to own `0.0.0.0`,
- * and that something is this module.
+ * Harness 的 Web 服务器刻意拒绝绑定通配地址：一次绑定所有网卡，会把远程代码执行
+ * 暴露给机器所接入的任何网络。所以必须有另一个东西来接管 `0.0.0.0`，这个东西就是本模块。
  *
- * `socat` is the documented tool for the job, and it is used when present: it
- * is small, it is already installed on the machines this plugin targets, and
- * its `range=` option rejects connections from addresses outside the allowlist
- * before they reach the gate. When `socat` is absent — Windows, a minimal
- * container — the same listener is built on `node:net` so the feature still
- * works, with the same allowlist enforced in JavaScript.
+ * `socat` 是完成这项工作的既定工具，存在时优先使用：它小巧，已经装在本插件面向的
+ * 机器上，而且它的 `range=` 选项会在连接到达密码门之前，就拒绝白名单之外地址的连接。
+ * 当 `socat` 不存在时（Windows、精简容器），同样的监听器会用 `node:net` 搭起来，
+ * 功能照常，只是同样的白名单改由 JavaScript 来执行。
  *
  * @module dsh-desktop-web/forwarder
  */
@@ -20,49 +16,61 @@ import { execFileSync, spawn } from 'node:child_process'
 import { createServer, isIPv4, Socket } from 'node:net'
 
 /**
- * Loopback as one range.
+ * 把回环地址表示为一个网段。
  *
- * Browsers on this machine reach the published port through loopback, so the
- * allowlist would otherwise lock the operator out of their own gate as soon as
- * it names a network that does not include `127.0.0.0/8`.
+ * 本机上的浏览器通过回环地址访问对外端口，因此一旦白名单写了一个不含
+ * `127.0.0.0/8` 的网段，操作者就会被自己挡在密码门之外。
  */
 const LOOPBACK_RANGE = { bits: 8, mask: 0xff000000, network: 0x7f000000 }
 
-/** How long `socat` gets to prove itself before the built-in relay takes over. */
+/** 在内置中继接管之前，给 `socat` 多长时间自证可用。 */
 const SOCAT_START_TIMEOUT = 2_000
 
-/** Where `socat` usually lives, most specific first. */
-const SOCAT_CANDIDATES = ['/usr/bin/socat', '/usr/local/bin/socat', '/bin/socat', '/opt/homebrew/bin/socat']
-
 /**
- * Locate `socat` without assuming a shell.
+ * 判断一个名字或路径能不能当作 `socat` 执行。
  *
- * A missing binary is not an error: the caller falls back to the built-in
- * relay, so this only ever reports what it found.
- * @returns the absolute path, or undefined.
+ * 把裸名字交给 `execFileSync` 就是让操作系统按 `PATH` 解析，这正是我们要的：
+ * 一个写死的位置表必然漏掉 NixOS、`~/.local/bin`、Homebrew ARM 前缀、
+ * 以及任何用户自己装的位置，而它漏掉时的表现和"没装 socat"一模一样。
+ * @param binary - 裸名字或绝对路径。
+ * @returns 可执行时返回 true。
  */
-export function findSocat() {
-	if (process.platform === 'win32') return undefined
-	for (const candidate of SOCAT_CANDIDATES) {
-		try {
-			execFileSync(candidate, ['-V'], { stdio: 'ignore', timeout: 1_000 })
-			return candidate
-		} catch {}
-	}
+function runnable(binary) {
 	try {
-		const found = execFileSync('sh', ['-c', 'command -v socat'], { encoding: 'utf8', timeout: 1_000 }).trim()
-		if (found !== '') return found
-	} catch {}
-	return undefined
+		execFileSync(binary, ['-V'], { stdio: 'ignore', timeout: 1_000 })
+		return true
+	} catch {
+		return false
+	}
 }
 
 /**
- * Parse one IPv4 address or `address/bits` into a comparable network range.
+ * 定位 `socat`。
  *
- * Only IPv4 is supported. A half-understood IPv6 rule would silently allow more
- * than it should, so anything else is reported as rejected instead of guessed.
- * @param text - one entry from the settings page.
- * @returns the range, or undefined when the entry is not usable.
+ * 两条路径，没有第三条：
+ *
+ * 1. 设置里的 `socatPath` 给了值，就只认它。用户显式指定时不做任何回退——
+ *    悄悄换一个二进制执行，会让人以为自己的配置生效了。
+ * 2. 没给值，就让 `PATH` 解析裸名字 `socat`。
+ *
+ * 找不到二进制文件不算错误：调用方会回退到内置中继，所以这里只报告找到了什么。
+ * 不按平台硬编码路径，也不假设 `sh` 存在（Windows 上没有）。
+ * @param preferred - 设置里的显式路径或名字；空值表示走 `PATH`。
+ * @returns 可用于 `spawn` 的二进制名，或 undefined。
+ */
+export function findSocat(preferred) {
+	const asked = typeof preferred === 'string' ? preferred.trim() : ''
+	if (asked !== '') return runnable(asked) ? asked : undefined
+	return runnable('socat') ? 'socat' : undefined
+}
+
+/**
+ * 把一个 IPv4 地址或 `address/bits` 解析为可比较的网段。
+ *
+ * 只支持 IPv4。对 IPv6 规则一知半解会静默放行超出预期的内容，
+ * 所以其他形式一律报告为拒绝，而不是猜测。
+ * @param text - 设置页里的一条输入。
+ * @returns 网段；条目不可用返回 undefined。
  */
 export function parseRange(text) {
 	const trimmed = String(text ?? '').trim()
@@ -79,12 +87,11 @@ export function parseRange(text) {
 }
 
 /**
- * Turn the settings text into usable ranges.
+ * 把设置文本转换成可用的网段列表。
  *
- * Splits on commas, semicolons and whitespace, because an operator typing a
- * list uses whichever separator comes to mind.
- * @param text - the raw setting.
- * @returns the parsed ranges and the entries that were rejected.
+ * 用逗号、分号和空白切分，因为操作者输入列表时想到什么分隔符就会用什么。
+ * @param text - 原始设置值。
+ * @returns 解析出的网段以及被拒绝的条目。
  */
 export function parseRanges(text) {
 	const parts = String(text ?? '').split(/[\s,;]+/u).filter((part) => part !== '')
@@ -99,10 +106,10 @@ export function parseRanges(text) {
 }
 
 /**
- * Decide whether a peer address is inside the allowlist.
- * @param address - the socket's remote address, possibly IPv4-mapped.
- * @param ranges - parsed ranges; an empty list allows everyone.
- * @returns true when the peer may connect.
+ * 判断对端地址是否在白名单内。
+ * @param address - 套接字的远端地址，可能是 IPv4 映射形式。
+ * @param ranges - 已解析的网段；空列表放行所有人。
+ * @returns 对端可以连接时返回 true。
  */
 export function allows(address, ranges) {
 	if (ranges.length === 0) return true
@@ -115,12 +122,12 @@ export function allows(address, ranges) {
 }
 
 /**
- * Start a `socat` TCP listener that forwards into the gate.
+ * 启动一个转发到密码门的 `socat` TCP 监听器。
  *
- * `-d -d` makes `socat` log its bind, which is the only portable proof that the
- * port actually came up; a silent process could still be failing to bind.
- * @param options - listener facts.
- * @returns a handle once `socat` reports it is listening.
+ * `-d -d` 让 `socat` 把绑定结果打进日志，这是端口确实起来的唯一可移植证据；
+ * 一个沉默的进程仍可能绑定失败。
+ * @param options - 监听器所需信息。
+ * @returns `socat` 报告正在监听后返回句柄。
  */
 function startSocat(options) {
 	const { binary, listenPort, targetPort, ranges, log } = options
@@ -167,8 +174,8 @@ function startSocat(options) {
 			void stop()
 			reject(new Error(reason))
 		}
-		// `socat` prefixes every line with `date socat[pid] <severity> `, so the
-		// severity is not at the start of the line.
+		// `socat` 每行都以 `date socat[pid] <severity> ` 开头，所以
+		// 严重级别并不在行首。
 		const inspect = (line) => {
 			if (line.includes('listening on')) succeed()
 			else if (/socat\[\d+\]\s+E\s/u.test(line)) fail(line.trim())
@@ -193,9 +200,9 @@ function startSocat(options) {
 }
 
 /**
- * Start the built-in TCP relay with the same allowlist semantics.
- * @param options - listener facts.
- * @returns a handle once the socket is bound.
+ * 用相同的白名单语义启动内置 TCP 中继。
+ * @param options - 监听器所需信息。
+ * @returns 套接字绑定后返回句柄。
  */
 function startRelay(options) {
 	const { listenPort, targetPort, ranges, log } = options
@@ -230,18 +237,17 @@ function startRelay(options) {
 }
 
 /**
- * Pick a free TCP port.
+ * 挑一个空闲的 TCP 端口。
  *
- * `socat` cannot report the ephemeral port it picked when asked for port 0, so
- * a wildcard choice is resolved here first and handed over as a number.
+ * 当被要求使用端口 0 时，`socat` 无法回报它选中的临时端口，所以这里先定好
+ * 通配端口，再以具体数字交给它。
  *
- * This is a known race, accepted deliberately: closing this probe releases the
- * port, so another process can take it before `socat` binds. Losing it reports a
- * bind failure and falls back to the relay — it cannot silently serve on the
- * wrong port. The alternatives are worse: parsing `socat`'s own log for the port
- * it chose is more brittle than the race, and refusing to start would break the
- * meaning of port 0. Registered as H1 in `changelog/0011-hacks.md`.
- * @returns the port number.
+ * 这里有一个已知竞态，我们有意接受：关闭探测套接字会释放端口，所以在 `socat`
+ * 绑定之前，别的进程可能抢走它。抢走时会报绑定失败并回退到中继——不会悄悄在
+ * 错误的端口上提供服务。替代方案更糟：解析 `socat` 自己的日志来取它选中的端口，
+ * 比这个竞态更脆弱；直接拒绝启动则会破坏端口 0 的含义。在 `docs/hacks.md`
+ * 中登记为 H1。
+ * @returns 端口号。
  */
 function freePort() {
 	return new Promise((resolve, reject) => {
@@ -256,12 +262,18 @@ function freePort() {
 }
 
 /**
- * Start the network listener for the gate.
+ * 为密码门启动网络监听器。
  *
- * `socat` is preferred; the relay is the fallback. The returned `kind` names
- * which one is running so the caller can report it instead of guessing.
- * @param options - listener facts.
- * @returns the running handle.
+ * 优先用 `socat`，中继作为回退。返回的 `kind` 说明实际跑的是哪一个，
+ * 于是调用方可以直接报告，不必猜测。
+ * @param options - 监听器所需信息。
+ * @param options.listenPort - 对外端口；0 或省略表示自己挑一个。
+ * @param options.targetPort - 密码门在回环上监听的端口。
+ * @param options.acl - 设置页填写的来源白名单文本。
+ * @param options.forceProxy - 是否让白名单同样约束本机。
+ * @param options.socatPath - 设置页显式指定的 `socat`；空值表示走 `PATH`。
+ * @param options.log - 接收诊断信息的回调。
+ * @returns 运行中的句柄。
  */
 export async function startForwarder(options) {
 	const { targetPort, acl = '', log = () => {} } = options
@@ -270,32 +282,32 @@ export async function startForwarder(options) {
 		: options.listenPort
 	const { ranges, rejected } = parseRanges(acl)
 	for (const entry of rejected) log(`forwarder: ignoring ${JSON.stringify(entry)}, not an IPv4 address or CIDR block`)
-	// An empty allowlist means everyone, so loopback needs no help there. A
-	// named list otherwise gets loopback added, unless the operator asked for
-	// the list to apply to this machine as well.
-	// A list that already covers loopback needs no addition; adding it twice
-	// would also push the listener onto the relay for no reason.
+	// 空白名单意味着所有人，所以那里不需要额外放行回环。
+	// 否则具名列表会被加上回环，除非操作者明确要求
+	// 这份列表同样适用于本机。
+	// 已经覆盖回环的列表无需再加；重复添加还会
+	// 让监听器毫无必要地落到中继上。
 	//
-	// Adding loopback is a deliberate trade of strictness for reachability, not
-	// a technical necessity: without it, saving a LAN-only list would lock the
-	// operator out of the very settings page they typed it into. `forceProxy`
-	// is the way back to a literal list. Registered as H2 in
-	// `changelog/0011-hacks.md`.
+	// 加上回环是一种刻意用严格性换可达性的取舍，并非
+	// 技术上的必需：不加的话，保存一份仅含局域网的列表，就会把
+	// 操作者锁在自己刚刚输入这份列表的设置页之外。`forceProxy`
+	// 是回到字面列表的办法。在
+	// `docs/hacks.md` 中登记为 H2。
 	const coversLoopback = ranges.some(({ range }) => range.bits <= LOOPBACK_RANGE.bits
 		&& ((LOOPBACK_RANGE.network & range.mask) >>> 0) === range.network)
 	const effective = ranges.length === 0 || options.forceProxy === true || coversLoopback
 		? ranges
 		: [...ranges, { range: LOOPBACK_RANGE, text: '127.0.0.0/8' }]
-	const binary = options.binary === undefined ? findSocat() : options.binary
-	// `socat` treats repeated `range=` options as AND, not OR: asking for
-	// `range=10.0.0.0/8,range=127.0.0.0/8` accepts only an address inside both,
-	// which is no address at all, and every connection is refused. One range
-	// therefore stays with `socat`; a list falls through to the relay, whose
-	// matcher is the OR the allowlist means.
+	const binary = findSocat(options.socatPath)
+	// `socat` 把重复的 `range=` 选项当作 AND 而不是 OR：
+	// `range=10.0.0.0/8,range=127.0.0.0/8` 只接受同时落在两个网段内的地址，
+	// 那等于没有地址，于是所有连接都被拒绝。因此单个网段
+	// 继续交给 `socat`；多个网段则落到中继，它的
+	// 匹配器才是白名单想要的 OR 语义。
 	//
-	// The visible consequence is that the same setting picks a different backend
-	// depending on how many ranges it names. That is why the reason is logged.
-	// Registered as H3 in `changelog/0011-hacks.md`.
+	// 可见的后果是：同一份设置会因所列网段数量不同而选中不同的后端。
+	// 所以要把原因写进日志。
+	// 在 `docs/hacks.md` 中登记为 H3。
 	if (effective.length > 1) {
 		log('forwarder: more than one range, so the built-in relay enforces the allowlist')
 		return startRelay({ listenPort, targetPort, ranges: effective, log })
@@ -306,8 +318,12 @@ export async function startForwarder(options) {
 		} catch (error) {
 			log(`forwarder: socat could not start (${error.message}); using the built-in relay`)
 		}
+	} else if (options.socatPath !== undefined && String(options.socatPath).trim() !== '') {
+		// 显式指定却不可执行，与"没装"是两件事：前者是配置错误，必须说出来，
+		// 否则用户会以为自己已经换掉了内置中继。
+		log(`forwarder: the configured socat ${JSON.stringify(String(options.socatPath))} is not executable; using the built-in relay`)
 	} else {
 		log('forwarder: socat is not installed; using the built-in relay')
 	}
-	return startRelay({ listenPort, targetPort, ranges, log })
+	return startRelay({ listenPort, targetPort, ranges: effective, log })
 }

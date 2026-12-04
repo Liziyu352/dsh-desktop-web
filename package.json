@@ -38,11 +38,14 @@
     "forwarder.js",
     "browser-crypto.js",
     "cordis.patch.yml",
+    "static/",
     "locale/*.json",
     "icon.svg",
     "changelog/*.md",
+    "docs/*.md",
     "README.md",
     "README-en-us.md",
+    "CONTRIBUTION.md",
     "LICENSE"
   ],
   "engines": {

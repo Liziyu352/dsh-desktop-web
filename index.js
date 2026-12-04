@@ -1,14 +1,13 @@
 /**
- * dsh-desktop-web — run `dsh web` once, at Desktop startup.
+ * dsh-desktop-web —— 在 Desktop 启动时运行一次 `dsh web`。
  *
- * The Desktop application is itself a Web runtime over the `desktop` profile.
- * This bundle adds one row: when the running profile is `desktop`, it launches
- * a single `dsh web` (that is, `dsh --profile web`), which serves the browser
- * surface of DeepSeek Harness, and records the authenticated URL that process
- * prints at `$DSH_HOME/desktop-autoweb.url`.
+ * Desktop 应用本身就是运行在 `desktop` profile 上的 Web runtime。
+ * 这个 bundle 增加一行逻辑：当当前运行的 profile 是 `desktop` 时，启动一个
+ * `dsh web`（即 `dsh --profile web`），它提供 DeepSeek Harness 的浏览器界面，
+ * 并把该进程打印出的已鉴权 URL 记录到 `$DSH_HOME/desktop-autoweb.url`。
  *
- * The row stays inert under every other profile — notably `web`, the profile
- * the launched child itself boots — so no spawn chain can form.
+ * 在其他任何 profile 下这一行都保持惰性——尤其是 `web`，也就是被启动的子进程
+ * 自己所使用的那个 profile——因此不会形成 spawn 链。
  *
  * @module dsh-desktop-web
  */
@@ -21,26 +20,25 @@ import { dirname, join, resolve } from 'node:path'
 import { findSocat, startForwarder } from './forwarder.js'
 import { startGateway } from './gateway.js'
 
-/** Stable Cordis plugin name. */
+/** 稳定的 Cordis 插件名。 */
 export const name = 'desktop-autoweb'
 
-/** Current-profile facts; `name` is the profile this process booted. */
+/** 当前 profile 的信息；`name` 是本进程启动所处的 profile。 */
 export const inject = ['profileContext']
 
 /**
- * The package manifest name of the running installation.
+ * 正在运行的安装包在 manifest 中的名字。
  *
- * A packaged Desktop runtime keeps `@deepseek-ai/dsh` inside its own
- * `node_modules`, and a development checkout keeps it at `apps/cli`. Both are
- * the same package, so the name is what identifies them — the directory shape
- * is not.
+ * 打包好的 Desktop runtime 把 `@deepseek-ai/dsh` 放在自己的 `node_modules` 里，
+ * 而开发检出把它放在 `apps/cli`。两者是同一个包，所以能标识它们的是名字——
+ * 目录形态不是。
  */
 const DSH_PACKAGE_NAME = '@deepseek-ai/dsh'
 
 /**
- * Read a package name without throwing.
- * @param dir - a candidate package directory.
- * @returns the manifest name, or undefined when the file is missing or unreadable.
+ * 读取包名而不抛错。
+ * @param dir - 候选的包目录。
+ * @returns manifest 中的名字；文件缺失或不可读时返回 undefined。
  */
 function packageNameOf(dir) {
 	try {
@@ -52,13 +50,13 @@ function packageNameOf(dir) {
 }
 
 /**
- * Walk up from a file until the enclosing package is the dsh installation.
+ * 从某个文件向上走，直到所处包就是 dsh 安装包。
  *
- * This is ordinary Node package lookup, not a search: a package owns every file
- * beneath its directory, so the first manifest on the way up is *the* package
- * that file belongs to. The hop limit only bounds a malformed tree.
- * @param file - a file inside the installation (the CLI entry, this module).
- * @returns the installation package directory, or undefined.
+ * 这是普通的 Node 包查找，不是搜索：一个包拥有其目录下所有文件，
+ * 所以向上遇到的第一个 manifest 就是该文件*所属*的那个包。跳数上限只是为了
+ * 约束畸形目录树。
+ * @param file - 安装包内的某个文件（CLI 入口、本模块）。
+ * @returns 安装包目录，或 undefined。
  */
 function walkToDsh(file) {
 	let dir = dirname(resolve(file))
@@ -72,26 +70,23 @@ function walkToDsh(file) {
 }
 
 /**
- * The installation package the running process was started from.
+ * 启动当前进程所依赖的安装包。
  *
- * Two facts identify it, and both are facts rather than preferences:
+ * 有两个事实能确定它，而且都是事实而非偏好：
  *
- * 1. `DSH_INSTALL_DIR`, when it names a directory whose manifest really is
- *    `@deepseek-ai/dsh`. The shell wrapper exports it, so it is present for any
- *    `dsh` launched from that shell. It is checked against the manifest because
- *    it is inherited by child processes and can outlive the checkout it named.
- * 2. `process.argv[1]`, the file Node was invoked with. `dsh` runs the CLI as
- *    `node --import tsx/esm <cli>/bin.ts`, in a development checkout or a
- *    packaged runtime, so that file is inside the installation by construction.
+ * 1. `DSH_INSTALL_DIR`，前提是它指向的目录 manifest 确实是 `@deepseek-ai/dsh`。
+ *    shell 包装器会导出它，所以从那个 shell 启动的任何 `dsh` 都带有它。
+ *    之所以还要拿 manifest 校验，是因为它会被子进程继承，可能比它所指的检出活得更久。
+ * 2. `process.argv[1]`，也就是 Node 被调用时传入的文件。无论开发检出还是打包 runtime，
+ *    `dsh` 都以 `node --import tsx/esm <cli>/bin.ts` 的方式运行 CLI，所以那个文件
+ *    按构造就位于安装包内。
  *
- * Whichever answers first is the whole answer; there is no third guess here.
- * The packaged `resources/app.asar` layout is *not* consulted because it cannot
- * be verified from inside the plugin, and reaching for it is exactly the mistake
- * that made this plugin report `settings unavailable` for two days — see
- * `changelog/`.
+ * 哪个先给出答案，它就是完整答案；这里没有第三种猜测。
+ * 打包的 `resources/app.asar` 布局*不*在参考之列，因为在插件内部无法验证它，
+ * 而伸手去够它，正是让这个插件连报两天 `settings unavailable` 的错误——见 `changelog/`。
  *
- * `@returns` the installation package directory, or undefined when neither fact
- * holds (for example an Electron main process, whose argv is the app itself).
+ * @returns 安装包目录；两个事实都不成立时返回 undefined（例如 Electron 主进程，
+ *   它的 argv 是应用本身）。
  */
 function installAnchor() {
 	const fromEnv = process.env.DSH_INSTALL_DIR
@@ -104,21 +99,18 @@ function installAnchor() {
 }
 
 /**
- * Load the schema builder from the installation.
+ * 从安装包加载 schema 构造器。
  *
- * A bare `import … from '@deepseek-ai/schemastery'` fails here: Node normalizes
- * a linked plugin to its real path and then walks up from the checkout, which
- * has no `node_modules` at any level. Resolving through the installation does
- * work, because `@deepseek-ai/dsh` declares schemastery as a dependency — so
- * wherever that package resolves, schemastery resolves too. That invariant is
- * why one attempt is enough and why this function does not sweep a list of
- * candidate directories: a sweep would report success from a directory that is
- * not the installation, which is the failure mode being guarded against.
+ * 这里直接用 `import … from '@deepseek-ai/schemastery'` 会失败：Node 会把链接进来的
+ * 插件归一化为真实路径，然后从检出目录向上走，而它的任何层级都没有 `node_modules`。
+ * 通过安装包解析则可行，因为 `@deepseek-ai/dsh` 把 schemastery 声明为依赖——
+ * 所以那个包能解析到哪里，schemastery 也能解析到哪里。正是这条不变式，让一次尝试
+ * 就足够，也让这个函数不去遍历候选目录列表：遍历会从并非安装包的目录报告成功，
+ * 而那恰恰是要防的失败模式。
  *
- * A missing schema is not fatal — Cordis skips validation entirely when a plugin
- * exports no `Config` — but the settings page derives its form from that schema,
- * so the absence is reported instead of hidden.
- * @returns the schemastery default export, or `undefined`.
+ * 缺少 schema 并不致命——插件不导出 `Config` 时 Cordis 会完全跳过校验——
+ * 但设置页的表单是从那个 schema 推导的，所以缺失要报告出来，而不是藏起来。
+ * @returns schemastery 的默认导出，或 `undefined`。
  */
 function loadSchemastery() {
 	const anchor = installAnchor()
@@ -144,82 +136,114 @@ function loadSchemastery() {
 const z = loadSchemastery()
 
 /**
- * Editable fields. Only `.volatile()` fields reach the settings form, and a
- * volatile edit is committed into the running plugin without a restart — so
- * `apply` reads them through `.get()` and re-reads them on every change.
- *
- * `undefined` when the installation could not supply a schema builder: the
- * plugin still starts and still serves, it just has no settings page.
+ * 可编辑字段。只有 `.volatile()` 字段会进入设置表单，且改动无需重启即生效。
+ * 字段含义、默认值与相互关系集中在 `docs/variables.md` §1.3；此处只留最短说明。
+ * 安装包无法提供 schema 构造器时为 `undefined`：插件照常启动、照常服务，只是没有设置页。
  */
 export const Config = z === undefined ? undefined : z.object({
-	/** Preferred port for the Web build; `0` lets the operating system choose. */
+	/** Web 构建自己监听的端口；`0` = 系统选。web profile 下由宿主决定，此字段不生效。 */
 	port: z.number().step(1).min(0).max(65535).default(0).volatile(),
-	/** Boot the Web build over the Desktop profile instead of the `web` one. */
+	/** 实验性：让 Web 构建基于 Desktop profile 启动。 */
 	sharedProfile: z.boolean().default(false).volatile(),
-	/** Hand the authenticated URL to a browser window once the server is up. */
+	/** 子进程起来后是否打开浏览器窗口。 */
 	openBrowser: z.boolean().default(true),
-	/** Port the LAN listener publishes; `0` keeps the deployment loopback-only. */
+	/** 对外监听端口；`0` = 不对外。 */
 	publicPort: z.number().step(1).min(0).max(65535).default(0).volatile(),
-	/** Port the password gate answers on; `0` lets the operating system choose. */
+	/** 密码门端口；`0` = 系统选。 */
 	gatePort: z.number().step(1).min(0).max(65535).default(0).volatile(),
-	/** Password that unwraps the Web build's launch token; empty disables the gate. */
+	/** 口令；空 = 关闭密码门。 */
 	password: z.string().default('').volatile(),
-	/** IPv4 addresses or CIDR blocks the listener serves; empty serves everyone. */
+	/** 来源白名单（IPv4 / CIDR）；空 = 放行所有人。 */
 	acl: z.string().default('').volatile(),
-	/** Also let loopback browsers through the gate instead of the direct port. */
+	/** 打开后白名单也约束本机。 */
 	forceProxy: z.boolean().default(false).volatile(),
+	/** `socat` 的完整路径；空 = 走 `PATH` 找裸名 `socat`。 */
+	socatPath: z.string().default('').volatile(),
 })
 
-/** Set for the child process so a nested load can never spawn a third server. */
+/** 给子进程设置，防止嵌套加载再拉起第三个服务。 */
 const CHILD_MARK = 'DSH_DESKTOP_AUTOWEB_CHILD'
 
-/** The file holding the URL of the Web build this row started. */
+/** 保存本行所启动的 Web 构建 URL 的文件。 */
 const URL_FILE = 'desktop-autoweb.url'
 
-/** The line `@deepseek-ai/dsh-web-app` prints when its `printUrl` is on. */
+/** `@deepseek-ai/dsh-web-app` 在 `printUrl` 打开时打印的那一行。 */
 const URL_LINE = /^dsh web: (\S+)$/u
 
 /**
- * Where the settings page reads what the plugin is doing.
+ * 设置页从这里了解插件在做什么。
  *
- * The page runs in the browser: it cannot see `profileContext`, and it has no
- * channel to ask whether the gate is up. One exact route under the cookie the
- * rest of the UI already holds answers both questions.
+ * 页面运行在浏览器里：它看不到 `profileContext`，也没有渠道询问密码门是否起来。
+ * 在 UI 其余部分已经持有的 cookie 之下，一条 exact 路由就能回答这两个问题。
  */
 const STATUS_PATH = '/desktop-web/status'
 
 /**
- * The one child this host process may own. It is process-lifetime state, not
- * plugin-lifetime state: a plugin reload must not restart it, and a reload must
- * not leave the previous server orphaned either.
+ * 本宿主进程可能拥有的唯一子进程。这是进程生命周期状态，而非插件生命周期状态：
+ * 插件重载不得重启它，也不能让旧的服务变成孤儿。
  */
 const RUNTIME = Symbol.for('dsh-desktop-web.runtime')
 
-/** Set once the process-exit hook that stops the child has been installed. */
+/** 退出与信号钩子安装后置位（见 `installExitHooks`）。 */
 const HOOKED = Symbol.for('dsh-desktop-web.hooked')
 
 /**
- * Where releases before the settings page kept their child. A module reload
- * swaps in this file without disposing the old one, so the previous version's
- * server would survive as an orphan; `apply` reaps it through this key.
+ * 装一次退出与信号钩子，把这一行拥有的东西全部收掉。
+ *
+ * `exit` 只在进程自己退出时触发。被 `SIGTERM` 杀掉时不会——而宿主正是这样被
+ * 停掉的——于是 `socat` 会留在系统里，继续占着对外端口，下一次启动只能靠
+ * 猜它为什么绑不上。这个钩子因此在**两种 profile 下都装**：web 模式下这一行
+ * 没有子进程，但它有密码门和转发器。
+ *
+ * 信号处理里不自己 `process.exit`：宿主的关闭流程由宿主决定。只有当这个信号
+ * 原本没有任何监听者时（也就是默认处置会是"终止"），清理完才把信号重新发给
+ * 自己，让默认处置照旧生效。
+ * @param state - 进程生命周期的运行记录。
+ */
+function installExitHooks(state) {
+	if (globalThis[HOOKED] === true) return
+	globalThis[HOOKED] = true
+	// 清理要幂等：被信号停掉时先走信号钩子，随后 node 仍会发出 `exit`，
+	// 于是同一个 shutdown 会跑第二遍。停两头都是把句柄置空，重复无害，
+	// 但日志与 `stop()` 的重复 promise 没有必要。
+	let finished = false
+	const shutdown = () => {
+		if (finished) return
+		finished = true
+		stopGate(state)
+		stopServer(state)
+	}
+	process.once('exit', shutdown)
+	for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+		const alone = process.listenerCount(signal) === 0
+		process.once(signal, () => {
+			shutdown()
+			if (alone) process.kill(process.pid, signal)
+		})
+	}
+}
+
+/**
+ * 在设置页出现之前的版本把子进程放在这里。模块重载会换掉这个文件，却不会为
+ * 普通的 `apply` 运行 disposer，于是旧版本的服务会作为孤儿存活；`apply` 通过这个
+ * key 把它收掉。
  */
 const LEGACY_OWNED = Symbol.for('dsh-desktop-web.owned')
 
 /**
- * Profile the Web build boots when it shares the Desktop profile. The CLI
- * refuses `--profile desktop` outright, so sharing goes through a directory
- * junction at `$DSH_HOME/profiles/<this name>` and an overlay patch.
+ * 共享 Desktop profile 时 Web 构建所启动的 profile。CLI 会直接拒绝
+ * `--profile desktop`，所以共享是通过 `$DSH_HOME/profiles/<此名字>` 处的目录联接
+ * 和一个 overlay patch 来实现的。
  */
 const SHARED_PROFILE = 'desktop-shared'
 
-/** Overlay written next to the URL file while the shared profile is in use. */
+/** 共享 Desktop profile 期间，写在 URL 文件旁边的 overlay。 */
 const SHARED_PATCH_FILE = 'desktop-autoweb.shared.yml'
 
 /**
- * The Desktop profile configures itself for the Electron carrier: its LAN
- * bundle binds a wildcard address, and its connection block reads a service
- * that only exists there. Outside that carrier the Web runtime rejects both, so
- * the overlay rebinds the server to loopback and restates the required fields.
+ * Desktop profile 会按 Electron 载体做自我配置：它的局域网 bundle 绑定通配地址，
+ * 它的 connection 块读取一个只存在于那里的服务。离开那个载体，Web runtime 两者都会
+ * 拒绝，所以这个 overlay 把服务器重新绑到回环，并重新声明必需的字段。
  */
 const SHARED_PATCH = `# Written by dsh-desktop-web — do not edit; it is regenerated on every start.
 - id: webserver
@@ -235,11 +259,10 @@ const SHARED_PATCH = `# Written by dsh-desktop-web — do not edit; it is regene
 `
 
 /**
- * Read one configured value whether or not the loader wrapped it as a volatile
- * reference.
- * @param config - the row configuration.
- * @param key - field name.
- * @returns the current value, or `undefined`.
+ * 无论 loader 是否把配置值包装成 volatile 引用，都能读出它。
+ * @param config - 该行的配置。
+ * @param key - 字段名。
+ * @returns 当前值，或 `undefined`。
  */
 function field(config, key) {
 	const value = config?.[key]
@@ -248,45 +271,40 @@ function field(config, key) {
 }
 
 /**
- * The installation package directory, from the launcher's own report.
+ * 从启动器自己的报告中获取安装包目录。
  *
- * `ProfileContext.installAnchor` is documented as "absolute path of a file
- * inside the dsh app package (its package.json)", decided by the launcher that
- * resolved this profile. It is the authority — not an environment variable, not
- * a walk — so everything that runs *inside* `apply` uses it.
+ * `ProfileContext.installAnchor` 的文档说明是「dsh 应用包内某个文件的绝对路径
+ * （它的 package.json）」，由解析出这个 profile 的启动器决定。
+ * 它就是权威——不是环境变量，也不是向上遍历——所以所有运行在 `apply` *内部*的代码
+ * 都使用它。
  *
- * The module-level schema load cannot: `Config` is an export, so it must be
- * built while this module is imported, before any context exists. That narrow
- * window is the only place the fallbacks in `installAnchor` are still needed.
- * @param profile - the `profileContext` service, when present.
- * @returns the package directory, or undefined when the profile omits it.
+ * 模块级的 schema 加载做不到这一点：`Config` 是一个导出，必须在本模块被导入时构造，
+ * 那时还没有任何 context。那段狭窄的窗口，是 `installAnchor` 中的回退仍然必要的唯一地方。
+ * @param profile - `profileContext` 服务（如果存在）。
+ * @returns 安装包目录；profile 未提供时返回 undefined。
  */
 function anchorFromProfile(profile) {
 	const reported = profile?.installAnchor
 	if (typeof reported !== 'string' || reported === '') return undefined
-	// The field names a file, not a directory; its directory is the package.
+	// 这个字段指向文件而非目录；它所在的目录才是包。
 	const dir = reported.endsWith('package.json') ? dirname(reported) : reported
 	return packageNameOf(dir) === DSH_PACKAGE_NAME ? dir : undefined
 }
 
 /**
- * Locate the CLI entry that `dsh` itself runs, so the child starts exactly the
- * way the command line would start it.
+ * 定位 `dsh` 自身运行的 CLI 入口，使子进程以命令行本来会采用的方式启动。
  *
- * The installation package declares that entry in its own `bin` field
- * (`@deepseek-ai/dsh` → `{ "dsh": "lib/bin.js" }`). Reading the declaration is
- * the whole point: the `dsh` shim executes that file, so starting anything else
- * would be starting a different program. It is also the only form that survives
- * the two layouts — a packaged runtime and a development checkout both keep the
- * entry at `lib/bin.js` relative to the package root.
+ * 安装包在自己的 `bin` 字段里声明那个入口（`@deepseek-ai/dsh` →
+ * `{ "dsh": "lib/bin.js" }`）。读取声明正是关键：`dsh` shim 执行的就是那个文件，
+ * 启动别的东西等于启动另一个程序。这也是唯一能同时存活于两种布局的形式——
+ * 打包 runtime 和开发检出都把入口放在相对包根的 `lib/bin.js`。
  *
- * The Desktop host wrapper (`@deepseek-ai/dsh-desktop-host`) is deliberately not
- * used. It exists to give the CLI a bundled package manager and the reserved
- * `desktop` profile, neither of which a `web` child needs, and it also reads a
- * `primary-runtime` payload that only the packaged application ships.
+ * Desktop host 包装器（`@deepseek-ai/dsh-desktop-host`）被刻意弃用。它的存在是为了
+ * 给 CLI 提供内置包管理器和保留的 `desktop` profile，而 `web` 子进程两者都不需要；
+ * 而且它还要读取只有打包应用才附带的 `primary-runtime` 内容。
  *
- * @param anchor - the installation package directory.
- * @returns the CLI script path.
+ * @param anchor - 安装包目录。
+ * @returns CLI 脚本路径。
  */
 function cliEntry(anchor) {
 	const manifest = JSON.parse(readFileSync(join(anchor, 'package.json'), 'utf8'))
@@ -298,11 +316,10 @@ function cliEntry(anchor) {
 }
 
 /**
- * Build the child environment: the parent's, without this profile's own
- * markers — the child boots its own profile and must not inherit the facts of
- * the `desktop` one. `DSH_HOME` is the one `DSH_*` variable the child still
- * needs, because it says which home the profiles live under.
- * @returns an environment for the child process.
+ * 构造子进程环境：继承父进程，但去掉本 profile 自己的标记——子进程启动的是它自己的
+ * profile，不应继承 `desktop` 的那些事实。`DSH_HOME` 是子进程仍需要的一个 `DSH_*`
+ * 变量，因为它说明 profile 位于哪个 home 下。
+ * @returns 供子进程使用的环境。
  */
 function childEnvironment() {
 	const environment = {}
@@ -317,10 +334,10 @@ function childEnvironment() {
 }
 
 /**
- * Point `link` at `target` through a directory junction, replacing a stale one.
- * A junction is a reparse point, so removing it must never touch its target.
- * @param link - the profile directory the loader will open.
- * @param target - the profile directory it stands for.
+ * 通过目录联接让 `link` 指向 `target`，替换掉失效的旧联接。
+ * 联接是重解析点，因此删除它绝不能触碰它的目标。
+ * @param link - loader 将要打开的 profile 目录。
+ * @param target - 它所代表的 profile 目录。
  */
 function ensureJunction(link, target) {
 	mkdirSync(dirname(link), { recursive: true })
@@ -344,9 +361,9 @@ function ensureJunction(link, target) {
 }
 
 /**
- * Prepare the profile alias and overlay the shared Desktop profile needs.
- * @param home - the Harness home holding `profiles/`.
- * @returns the overlay patch path.
+ * 准备共享 Desktop profile 所需的 profile 别名和 overlay。
+ * @param home - 包含 `profiles/` 的 Harness home。
+ * @returns overlay patch 路径。
  */
 function prepareSharedProfile(home) {
 	ensureJunction(join(home, 'profiles', SHARED_PROFILE), join(home, 'profiles', 'desktop'))
@@ -356,8 +373,8 @@ function prepareSharedProfile(home) {
 }
 
 /**
- * Stop the child this host owns, if there is one.
- * @param state - the process-lifetime runtime record.
+ * 停止本宿主拥有的子进程（如果有）。
+ * @param state - 进程生命周期的运行记录。
  */
 function stopServer(state) {
 	const child = state.child
@@ -370,9 +387,9 @@ function stopServer(state) {
 }
 
 /**
- * Clamp a configured port into the range the operating system accepts.
- * @param value - the configured value.
- * @returns a usable port, or `0` for "let the operating system choose".
+ * 把配置的端口限制在操作系统接受的范围内。
+ * @param value - 配置值。
+ * @returns 可用端口；`0` 表示「让操作系统选择」。
  */
 function safePort(value) {
 	const port = Number(value ?? 0)
@@ -380,14 +397,13 @@ function safePort(value) {
 }
 
 /**
- * Read the port and launch token out of an authenticated Web URL.
+ * 从带鉴权的 Web URL 中读出端口和 launch token。
  *
- * Every surface that prints such a URL — the child's stdout line and the
- * `webserver/entry-url` event — prints the same shape, so the gate has exactly
- * one parser. The token is the one `?token=` value the Web build accepts; the
- * gate never invents one.
- * @param url - the authenticated URL the Web build printed.
- * @returns the loopback port and the launch token.
+ * 所有打印这种 URL 的地方——子进程的 stdout 行和 `webserver/entry-url` 事件——
+ * 格式都一样，所以密码门只有一个解析器。token 就是 Web 构建接受的那个 `?token=` 值；
+ * 密码门从不自己编造。
+ * @param url - Web 构建打印出的带鉴权 URL。
+ * @returns 回环端口和 launch token。
  */
 function readReadyUrl(url) {
 	const parsed = new URL(url)
@@ -396,16 +412,16 @@ function readReadyUrl(url) {
 }
 
 /**
- * Stop the password gate and its LAN listener, if they are running.
- * @param state - the process-lifetime runtime record.
+ * 停止密码门及其局域网监听器（如果正在运行）。
+ * @param state - 进程生命周期的运行记录。
  */
 function stopGate(state) {
 	const forwarder = state.forwarder
 	const gateway = state.gateway
 	state.forwarder = undefined
 	state.gateway = undefined
-	// Nothing is running any more, so a later `startGate` must rebuild instead
-	// of matching the facts of a deployment that no longer exists.
+	// 现在已经没有任何东西在跑了，所以后续的 `startGate` 必须重建，
+	// 而不是去匹配一个已不存在的部署的各项事实。
 	state.built = undefined
 	if (forwarder !== undefined) {
 		try {
@@ -420,33 +436,31 @@ function stopGate(state) {
 }
 
 /**
- * Bring the gate up for one authenticated Web URL.
+ * 针对某个带鉴权的 Web URL 把密码门拉起来。
  *
- * The gate is a loopback reverse proxy that swaps `Host`/`Origin` back to the
- * loopback authority the Web build declared — without that rewrite the build's
- * trust fence rejects a request arriving from a LAN address — and in front of
- * it the listener publishes the port on every interface with the configured
- * address allowlist. A deployment without a password stays loopback-only: the
- * whole point of the listener is the password gate, so an empty password must
- * never widen the surface.
- * @param state - the process-lifetime runtime record.
- * @param config - row configuration from `cordis.patch.yml`.
- * @param url - the authenticated Web URL.
+ * 密码门是一个回环反向代理，它把 `Host`/`Origin` 换回 Web 构建声明过的回环 authority——
+ * 不做这次改写，构建的信任围栏就会拒绝来自局域网地址的请求——在它前面，监听器按配置的
+ * 地址白名单把端口发布到所有网卡上。没有密码的部署保持只监听回环：监听器的全部意义
+ * 就是密码门，所以空密码绝不能扩大暴露面。
+ * @param state - 进程生命周期的运行记录。
+ * @param config - 来自 `cordis.patch.yml` 的该行配置。
+ * @param url - 带鉴权的 Web URL。
  */
 async function startGate(state, config, url) {
 	const ready = readReadyUrl(url)
 
-	// `webserver/entry-url` is emitted more than once in practice, and every
-	// emit would otherwise tear the gate and the listener down and bind new
-	// ports, dropping whatever a browser was in the middle of doing. A restart
-	// is only owed when the facts the gate was built from actually changed, so
-	// the comparison happens before anything is stopped.
+	// 实践中 `webserver/entry-url` 会发出不止一次，
+	// 每次都拆掉密码门和监听器再绑新端口，
+	// 会打断浏览器正在进行的操作。只有当构建密码门所依据的
+	// 事实真的变了，才需要重启，所以比较发生在
+	// 停止任何东西之前。
 	const wanted = {
 		port: safePort(field(config, 'gatePort')),
 		publicPort: safePort(field(config, 'publicPort')),
 		password: String(field(config, 'password') ?? ''),
 		acl: String(field(config, 'acl') ?? ''),
 		forceProxy: field(config, 'forceProxy') === true,
+		socatPath: String(field(config, 'socatPath') ?? ''),
 		token: ready.token,
 		upstreamPort: ready.port,
 	}
@@ -454,7 +468,8 @@ async function startGate(state, config, url) {
 	if (state.gateway !== undefined && previous !== undefined
 		&& previous.port === wanted.port && previous.publicPort === wanted.publicPort
 		&& previous.password === wanted.password && previous.acl === wanted.acl
-		&& previous.forceProxy === wanted.forceProxy && previous.token === wanted.token
+		&& previous.forceProxy === wanted.forceProxy && previous.socatPath === wanted.socatPath
+		&& previous.token === wanted.token
 		&& previous.upstreamPort === wanted.upstreamPort) return
 
 	const epoch = (state.gateEpoch ?? 0) + 1
@@ -505,6 +520,7 @@ async function startGate(state, config, url) {
 			targetPort: gateway.port,
 			acl: wanted.acl,
 			forceProxy: wanted.forceProxy,
+			socatPath: wanted.socatPath,
 			log: (line) => console.log(`desktop-autoweb: ${line}`),
 		})
 	} catch (error) {
@@ -524,13 +540,12 @@ async function startGate(state, config, url) {
 }
 
 /**
- * List the LAN IPv4 addresses this machine can be reached on.
+ * 列出本机可被访问到的局域网 IPv4 地址。
  *
- * The settings page renders these next to the published port, because the one
- * thing a reader cannot derive from the port number is which address to type on
- * the other device — and a wrong guess looks exactly like a firewall problem.
- * Docker bridges are skipped: they are reachable only from the same host.
- * @returns the addresses, most likely first.
+ * 设置页把这些地址显示在对外端口旁边，因为读者唯一无法从端口号推出的，就是
+ * 在另一台设备上该输入哪个地址——而猜错的表现和防火墙故障完全一样。
+ * Docker 网桥被跳过：它们只能从同一台主机访问。
+ * @returns 地址列表，最可能的排在前面。
  */
 function lanAddresses() {
 	const found = []
@@ -545,9 +560,9 @@ function lanAddresses() {
 }
 
 /**
- * Report what the plugin is doing right now, for the settings page.
- * @param state - the process-lifetime runtime record.
- * @returns a small serialisable snapshot.
+ * 报告插件此刻在做什么，供设置页使用。
+ * @param state - 进程生命周期的运行记录。
+ * @returns 一个可序列化的小快照。
  */
 function statusOf(state) {
 	return {
@@ -557,21 +572,22 @@ function statusOf(state) {
 		gatePort: state.gateway?.port ?? null,
 		publicPort: state.forwarder?.port ?? null,
 		forwarder: state.forwarder?.kind ?? null,
-		socat: findSocat() !== undefined,
+		// 按这一份配置去查，而不是按"这台机器上有没有 socat"：设置页里填了一条
+		// 不可执行的路径时，读者需要看到"它没有被采纳"，否则会以为已经在用 socat。
+		socat: findSocat(state.built?.socatPath ?? '') !== undefined,
 		addresses: lanAddresses(),
 	}
 }
 
 /**
- * Pick the entry URL that carries the launch token out of an announcement.
+ * 从一次公告中挑出携带 launch token 的入口 URL。
  *
- * The Web build announces its origin plus one entry per surface; only the
- * authentication plugin's entry carries `?token=`, and that is the one the gate
- * needs. The plain origin is kept as a last resort so a build without the
- * token plugin still reports a usable address.
- * @param baseUrl - the announced origin.
- * @param entries - the announced surfaces.
- * @returns the most specific URL available.
+ * Web 构建会公告自己的 origin 以及每个界面各一条入口；只有鉴权插件的那条入口
+ * 带有 `?token=`，而那正是密码门需要的。普通 origin 作为最后手段保留，
+ * 这样即便构建没有 token 插件，也仍能报告一个可用地址。
+ * @param baseUrl - 公告的 origin。
+ * @param entries - 公告的各个界面。
+ * @returns 能拿到的最具体的 URL。
  */
 function pickReadyUrl(baseUrl, entries) {
 	if (Array.isArray(entries)) {
@@ -583,12 +599,12 @@ function pickReadyUrl(baseUrl, entries) {
 }
 
 /**
- * Start one `dsh web` for this Desktop process.
+ * 为本 Desktop 进程启动一个 `dsh web`。
  *
- * The anchor comes from `state`, resolved once in `apply` from the launcher's
- * own `profileContext.installAnchor`. Nothing here guesses.
- * @param state - the process-lifetime runtime record.
- * @param config - row configuration from `cordis.patch.yml`.
+ * 锚点来自 `state`，它在 `apply` 中由启动器自己的 `profileContext.installAnchor`
+ * 一次性解析得到。这里不做任何猜测。
+ * @param state - 进程生命周期的运行记录。
+ * @param config - 来自 `cordis.patch.yml` 的该行配置。
  */
 function startServer(state, config) {
 	const port = Number(field(config, 'port') ?? 0)
@@ -610,7 +626,7 @@ function startServer(state, config) {
 	args.push('--port', String(Number.isInteger(port) && port >= 0 && port <= 65535 ? port : 0))
 	if (field(config, 'openBrowser') === false) args.push('--no-open')
 
-	// A URL left behind by a previous run points at a server that is gone.
+	// 上一次运行留下的 URL 指向的是一个已经消失的服务。
 	try {
 		rmSync(state.urlPath, { force: true })
 	} catch {}
@@ -625,11 +641,6 @@ function startServer(state, config) {
 	state.port = port
 	state.shared = shared
 	state.startedAt = Date.now()
-
-	if (globalThis[HOOKED] !== true) {
-		globalThis[HOOKED] = true
-		process.once('exit', () => stopServer(state))
-	}
 
 	let announced = false
 	const readLine = (text) => {
@@ -671,11 +682,11 @@ function startServer(state, config) {
 }
 
 /**
- * Kill a child a previous release of this plugin left behind.
+ * 杀掉本插件旧版本遗留的子进程。
  *
- * HMR replaces the module but never runs a disposer for a plain `apply`, so an
- * upgraded file inherits the process without the old child's handle. Nothing
- * else can reach it, and it holds a port the new server will try to bind.
+ * HMR 会替换模块，但不会为普通的 `apply` 运行 disposer，于是升级后的文件
+ * 继承了进程，却没有旧子进程的句柄。没有别的东西能碰到它，而它占着新服务
+ * 将要绑定的端口。
  */
 function reapLegacyChild() {
 	const legacy = globalThis[LEGACY_OWNED]
@@ -687,15 +698,13 @@ function reapLegacyChild() {
 }
 
 /**
- * Start `dsh web` once for this Desktop process, and keep the child in step
- * with the settings a user can change while it runs.
+ * 为本 Desktop 进程启动一次 `dsh web`，并让子进程与用户运行期间可改的设置保持同步。
  *
- * Two carriers are supported. Under the `desktop` profile this row spawns one
- * `dsh web` child and learns the authenticated URL from its stdout line; under
- * the `web` profile this process *is* the Web build, so the same row only adds
- * the password gate in front of the port it already serves.
- * @param ctx - plugin context carrying `profileContext`.
- * @param config - row configuration from `cordis.patch.yml`.
+ * 支持两种载体。在 `desktop` profile 下，这一行拉起一个 `dsh web` 子进程，并从它的
+ * stdout 行得知带鉴权的 URL；在 `web` profile 下，本进程*就是* Web 构建，所以同一行
+ * 只在它已经服务的端口前加上密码门。
+ * @param ctx - 携带 `profileContext` 的插件上下文。
+ * @param config - 来自 `cordis.patch.yml` 的该行配置。
  */
 export function apply(ctx, config = {}) {
 	if (process.env[CHILD_MARK] === '1') return
@@ -716,10 +725,10 @@ export function apply(ctx, config = {}) {
 		mode,
 	})
 
-	// The launcher reports where its own package lives, so this is read here
-	// rather than re-derived at spawn time. Under `desktop` it is required: the
-	// child cannot be started without knowing which program to start, and saying
-	// so once is better than a spawn that fails with a path built from guesses.
+	// 启动器会报告自己的包在哪里，所以这里在此时读取，
+	// 而不是在 spawn 时重新推导。在 `desktop` 下这是必需的：
+	// 不知道要启动哪个程序就无法启动子进程，
+	// 说一次清楚，胜过用拼凑出来的路径去 spawn 然后失败。
 	const anchor = anchorFromProfile(profile)
 	if (anchor === undefined && mode === 'desktop') {
 		console.error(
@@ -730,33 +739,37 @@ export function apply(ctx, config = {}) {
 	}
 	state.anchor = anchor
 	state.mode = mode
+	// 在起任何东西之前先装钩子：密码门和转发器都在 web 模式下创建，
+	// 而 desktop 模式下的子进程要到 spawn 之后才存在。装在这里意味着
+	// 两种模式都覆盖，且不必在每个创建点上重复判断。
+	installExitHooks(state)
 	if (mode === 'desktop' && state.child === undefined) startServer(state, config)
 
-	// The Web build announces its surfaces once, after the loader settles. The
-	// authenticated entry is the only public source of the launch token, so the
-	// gate is built from it. Under the desktop profile the child announces this
-	// in its own process; the stdout line is the channel instead.
+	// Web 构建会在 loader 安定下来后一次性公告它的各个界面。
+	// 带鉴权的入口是 launch token 唯一的公开来源，
+	// 所以密码门据此构建。在 desktop profile 下，子进程在
+	// 它自己的进程里公告；此时 stdout 行才是通道。
 	if (mode === 'web') {
 		ctx.on('webserver/entry-url', (baseUrl, entries) => {
-			// Every listener of this event appends its own authenticated URL, and
-			// they run in registration order: reading `entries` here would see only
-			// the ones that happen to be registered before this plugin, and fall
-			// back to a token-less base URL whenever the token listener comes
-			// later. The choice is therefore deferred by one turn of the event
-			// loop, once the whole emit has written into the same array. This is
-			// a consequence of `emit` being synchronous rather than a delay to
-			// tune; see H4 in `changelog/0011-hacks.md`.
+			// 这个事件的每个监听者都会追加自己的带鉴权 URL，
+			// 而且按注册顺序执行：在这里读 `entries`，只会看到
+			// 恰好在本插件之前注册的那些，一旦 token 监听者
+			// 排在后面，就会回退到没有 token 的 base URL。
+			// 因此把选择推迟事件循环的一轮，
+			// 等整个 emit 都写进同一个数组之后。这是
+			// `emit` 同步执行带来的结果，不是可调的延迟；
+			// 见 `docs/hacks.md` 中的 H4。
 			setTimeout(() => {
 				void startGate(state, config, pickReadyUrl(baseUrl, entries))
 			}, 0)
 		})
 	}
 
-	// The settings page cannot read `profileContext` — that service lives on the
-	// Host, not in the browser — and it has no way to ask whether the gate is
-	// up. This route is that answer, behind the same cookie the rest of the UI
-	// uses. It is registered under both profiles because both serve a settings
-	// page: under `desktop` this row owns a child, under `web` the host does.
+	// 设置页读不到 `profileContext`——那个服务在
+	// Host 上，不在浏览器里——也没有办法问密码门是否
+	// 起来。这条路由就是答案，藏在 UI 其余部分
+	// 使用的同一个 cookie 之后。它在两种 profile 下都注册，
+	// 因为两者都提供设置页：`desktop` 下这一行拥有子进程，`web` 下由宿主拥有。
 	ctx.inject(['webServer'], (webCtx) => {
 		webCtx.effect(() => webCtx.webServer.register({
 			kind: 'exact',
@@ -773,10 +786,10 @@ export function apply(ctx, config = {}) {
 		}), 'dsh-desktop-web: status route')
 	})
 
-	// A volatile edit reaches a running plugin without a restart, so the child
-	// has to be rebuilt here — a new port or a new profile only exists in argv.
-	// Gate settings do not need a restart: `password` and `token` are read per
-	// request, and the two listener ports are compared below.
+	// volatile 的修改无需重启就能到达运行中的插件，
+	// 所以子进程必须在这里重建——新端口或新 profile 只存在于 argv 中。
+	// 密码门的设置不需要重启：`password` 和 `token` 按请求读取，
+	// 两个监听器端口则在下面比较。
 	ctx.on('loader/volatile-update', () => {
 		const port = Number(field(config, 'port') ?? 0)
 		const shared = field(config, 'sharedProfile') === true

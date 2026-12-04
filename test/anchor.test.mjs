@@ -1,28 +1,22 @@
 /**
- * Guard how this plugin finds the dsh installation it borrows from.
+ * 守护本插件查找其所借用的 dsh 安装包的方式。
  *
- * The plugin is installed as a `link:` into a profile, so nothing above its
- * checkout provides `node_modules`; every shared package — the schema builder
- * behind the settings page, the CLI entry the Desktop child is started with —
- * has to come from the installation. Finding that installation is therefore
- * load-bearing, and getting it wrong is silent: the plugin loads, serves, and
- * merely loses its settings page.
+ * 插件是以 `link:` 的方式装进 profile 的，所以它自己的检出之上没有任何
+ * `node_modules`；每一个共享包——设置页背后的 schema 构造器、Desktop 子进程启动时用的
+ * CLI 入口——都必须来自安装包。因此找到那个安装包是承重的，而找错是静默的：
+ * 插件照常加载、照常服务，只是丢掉了设置页。
  *
- * Two resolutions are tested, because they have different authorities:
+ * 这里测试两种解析方式，因为它们的权威依据不同：
  *
- * - `apply` runs with a context, so it reads `profileContext.installAnchor`, the
- *   path the launcher itself resolved. That is the normal path and cannot be
- *   wrong.
- * - `Config` is an export, so the schema must be built while this module is
- *   imported — before any context exists. That leaves environmental facts only,
- *   which is where the reported bug lived.
+ * - `apply` 带着 context 运行，所以它读 `profileContext.installAnchor`，也就是启动器
+ *   自己解析出的路径。这是正常路径，不可能错。
+ * - `Config` 是一个导出，所以 schema 必须在本模块被导入时构造——那时还没有任何
+ *   context。于是只剩环境事实可用，而报告的 bug 就出在这里。
  *
- * The fixture is a synthetic installation in a temporary directory, so these
- * checks do not depend on where dsh happens to live on this machine, and one of
- * them reproduces the reported failure: a process started by hand, with no
- * `DSH_INSTALL_DIR` anywhere, must still find the installation — and when it
- * genuinely cannot, it must say which facts it checked instead of printing a
- * bare module error.
+ * fixture 是临时目录里合成的安装包，所以这些检查不依赖 dsh 恰好装在本机的何处；
+ * 其中一条重现了上报的失败：一个手工启动、没有任何 `DSH_INSTALL_DIR` 的进程，
+ * 仍必须找到安装包——而真的找不到时，它必须说明检查了哪些事实，而不是打印
+ * 一句光秃秃的模块错误。
  */
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -34,11 +28,10 @@ const HERE = fileURLToPath(new URL('.', import.meta.url))
 const PLUGIN = join(HERE, '..', 'index.js')
 
 /**
- * A schemastery stand-in with the shape `index.js` uses.
+ * 一个形态与 `index.js` 用法一致的 schemastery 替身。
  *
- * Only the calls the plugin makes are implemented, chained so the schema reads
- * exactly as written in the plugin. The subject of these checks is resolution,
- * not validation.
+ * 只实现插件会用到的调用，并做成链式，让 schema 读起来与插件里写的完全一样。
+ * 这些检查的对象是解析，而不是校验。
  */
 const SCHEMA_STUB = `
 const chain = () => {
@@ -63,11 +56,11 @@ let failures = 0
 let checks = 0
 
 /**
- * Record one assertion.
- * @param label - what is being asserted.
- * @param ok - the outcome.
- * @param detail - extra context printed on failure.
- * @returns nothing.
+ * 记录一条断言。
+ * @param label - 被断言的内容。
+ * @param ok - 结果。
+ * @param detail - 失败时打印的额外上下文。
+ * @returns 无。
  */
 function check(label, ok, detail = '') {
   checks += 1
@@ -77,9 +70,8 @@ function check(label, ok, detail = '') {
 }
 
 /**
- * Build a fake installation whose CLI entry sits where `dsh` puts it, and whose
- * manifest declares that entry the way the real one does.
- * @returns the temporary root plus the manifest and CLI paths.
+ * 造一个假安装包：CLI 入口放在 `dsh` 会放的位置，manifest 也像真包那样声明该入口。
+ * @returns 临时根目录，以及 manifest 和 CLI 路径。
  */
 function buildInstallation() {
   const root = mkdtempSync(join(tmpdir(), 'dsh-anchor-'))
@@ -106,10 +98,10 @@ function buildInstallation() {
 }
 
 /**
- * Run a script with a clean environment plus the given entries.
- * @param script - the script path, which becomes argv[1].
- * @param env - extra environment entries.
- * @returns combined output and exit status.
+ * 用干净环境加上给定条目来运行一段脚本。
+ * @param script - 脚本路径，它会成为 argv[1]。
+ * @param env - 额外的环境条目。
+ * @returns 合并后的输出与退出码。
  */
 function run(script, env = {}) {
   const result = spawnSync(process.execPath, [script], {
@@ -122,9 +114,9 @@ function run(script, env = {}) {
 const { root, dsh } = buildInstallation()
 const outside = mkdtempSync(join(tmpdir(), 'dsh-outside-'))
 try {
-  // 1. The reported failure. `dsh` started from a shell exports
-  //    DSH_INSTALL_DIR; a person running the CLI by hand does not, and the
-  //    plugin used to answer that with the Electron archive path.
+  // 1. 上报的失败场景。从 shell 启动 `dsh` 时，
+  //    shell 会导出 DSH_INSTALL_DIR；手工运行 CLI 的人则没有，
+  //    而插件过去会用 Electron 归档路径来回应。
   const probe = join(dsh, 'lib', 'bin.js')
   writeFileSync(probe, `
 const plugin = await import(${JSON.stringify(PLUGIN)})
@@ -135,16 +127,16 @@ console.log(plugin.Config === undefined ? 'CONFIG_MISSING' : 'CONFIG_DEFINED')
   check('does not report a missing schema when it resolved', !bare.out.includes('settings unavailable'), bare.out.trim())
   check('exits cleanly', bare.status === 0, `status ${bare.status}`)
 
-  // 2. An environment variable that outlived its checkout must not be believed.
-  //    It is inherited by children, so a stale value is a real possibility, and
-  //    the manifest is what decides.
+  // 2. 一个比其检出活得更久的环境变量，不能被相信。
+  //    它会被子进程继承，所以陈旧值是真实可能，
+  //    由 manifest 来裁决。
   const stale = run(probe, { DSH_INSTALL_DIR: join(outside, 'gone') })
   check('ignores an environment anchor that is not a dsh package', stale.out.includes('CONFIG_DEFINED'), stale.out.trim())
 
-  // 3. With neither fact available the message must name what was checked. The
-  //    old one printed `Cannot find module '@deepseek-ai/schemastery'`, which
-  //    reads like a broken install rather than an anchor this plugin failed to
-  //    find — that message cost two days.
+  // 3. 两个事实都不可用的时候，报错必须点明检查了什么。
+  //    旧报错是 `Cannot find module '@deepseek-ai/schemastery'`，
+  //    读起来像安装坏了，而不是本插件没能找到锚点——
+  //    那条消息花了两天。
   const orphan = join(outside, 'orphan.js')
   writeFileSync(orphan, `await import(${JSON.stringify(PLUGIN)})\n`)
   const lost = run(orphan, { DSH_INSTALL_DIR: join(outside, 'nowhere') })
@@ -152,10 +144,10 @@ console.log(plugin.Config === undefined ? 'CONFIG_MISSING' : 'CONFIG_DEFINED')
   check('does not blame schemastery for a missing anchor', !lost.out.includes("Cannot find module '@deepseek-ai/schemastery'"), lost.out.trim())
   check('still imports, with no settings page', lost.status === 0, `status ${lost.status}`)
 
-  // 4. A directory that carries the right manifest is accepted even when it is
-  //    not the checkout running this process — a packaged runtime is exactly
-  //    that case, and the manifest is the only thing distinguishable from
-  //    inside.
+  // 4. 一个带有正确 manifest 的目录应当被接受，即便它
+  //    不是运行本进程的那个检出——打包 runtime 正是
+  //    这种情况，而在内部能区分它的只有 manifest。
+  //    这样才不会误判。
   const adopting = run(probe, { DSH_INSTALL_DIR: dsh })
   check('accepts an environment anchor that carries the dsh manifest', adopting.out.includes('CONFIG_DEFINED'), adopting.out.trim())
 } finally {

@@ -1,28 +1,29 @@
-# Inserts the desktop-autoweb row into every profile that lists this bundle.
+# 把 desktop-autoweb 这一行插进任何列出本 bundle 的 profile。
 - insert:
     - id: desktop-autoweb
       name: '@liziyu352/dsh-desktop-web'
       config:
-        # false keeps the browser untouched and only records the URL.
+        # false 表示不碰浏览器，只记录 URL。
         openBrowser: true
-        # 0 picks a free port; set a number to pin one.
+        # 0 = 由系统挑一个空闲端口；填数字则固定。
         port: 0
-        # Experimental: boot the Web build over the Desktop profile so it
-        # carries every plugin and setting installed for Desktop.
+        # 实验性：让 Web 构建基于 Desktop profile 启动，
+        # 从而带上桌面端安装的全部插件与设置。
         sharedProfile: false
-        # Port the password gate listens on, on loopback. 0 picks a free port.
+        # 密码门在回环上监听的端口。0 = 由系统挑。
         gatePort: 0
-        # Port the LAN listener binds to every interface. 0 keeps the Web build
-        # loopback-only, because the password gate has nothing to add there.
+        # 对外监听绑在所有网卡上的端口。0 = 保持仅回环，
+        # 因为那时密码门没有可做的事。
         publicPort: 0
-        # Empty turns the gate off. The password never leaves this file and is
-        # never sent to a browser; it only derives the key that opens the
-        # envelope carrying the launch token.
+        # 留空即关闭密码门。口令从不离开本文件、也从不发给浏览器；
+        # 它只用来派生解开「装着 launch token 的信封」的密钥。
         password: ''
-        # IPv4 addresses or CIDR blocks that may reach the published port.
-        # Empty allows everyone. Loopback is always added unless forceProxy.
+        # 允许连入对外端口的 IPv4 地址或 CIDR 网段。
+        # 留空 = 放行所有人。回环总会被自动加上，除非打开 forceProxy。
         acl: ''
-        # Apply the allowlist to this machine as well, instead of always
-        # letting loopback through. Turning this on without adding a range
-        # that covers this machine locks the browser out of the gate.
+        # 让白名单同样约束本机，而不是永远放行回环。
+        # 打开它却没写一条覆盖本机的网段，就会把浏览器锁在门外。
         forceProxy: false
+        # socat 的完整路径。留空 = 按 PATH 找裸名 socat；
+        # 装在非标准位置（Nix、conda、自编译）时填这里。
+        socatPath: ''

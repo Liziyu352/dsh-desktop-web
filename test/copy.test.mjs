@@ -1,16 +1,13 @@
 /**
- * Copy parity for the settings page.
+ * 设置页的文案一致性。
  *
- * The page resolves every label through `translate(locale, key)`, which falls
- * back to English and then to the raw key — so a key that exists in only one
- * dictionary fails silently in the other language, showing `portTitle` where a
- * sentence belongs. This test reads both dictionaries out of `client.js`
- * without a React runtime and checks that they agree.
+ * 页面通过 `translate(locale, key)` 解析每个标签，它会回退到英文，再回退到原始键——
+ * 所以只存在于一个字典里的键，在另一种语言下会静默失败，本该是一句话的地方显示出
+ * `portTitle`。这个测试无需 React runtime 就从 `client.js` 读出两个字典，检查它们是否一致。
  *
- * It also checks the shipped `locale/*.json` files, because the Plugins list
- * reads its title and description from those.
+ * 它还会检查随包附带的 `locale/*.json`，因为插件列表从那里读取标题和描述。
  *
- * Run with `node test/copy.test.mjs`.
+ * 运行方式：`node test/copy.test.mjs`。
  */
 
 import { readFileSync } from 'node:fs'
@@ -21,9 +18,9 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const source = readFileSync(join(root, 'client.js'), 'utf8')
 
 /**
- * Read one object literal assigned once in the source.
- * @param name - the binding to read, e.g. `zh`.
- * @returns the evaluated object.
+ * 读取源码中一次性赋值的对象字面量。
+ * @param name - 要读取的绑定，例如 `zh`。
+ * @returns 求值后的对象。
  */
 function readDictionary(name) {
 	const marker = `const ${name} = {`
@@ -71,8 +68,8 @@ for (const name of ['zh', 'en']) {
 	else fail(`no blank ${name} copy`, empty.join(', '))
 }
 
-// Every key the page asks for must exist, or the fallback chain renders the key
-// itself. Collect the string literals passed to `say(...)` and `titleKey: '…'`.
+// 页面要求的每个键都必须存在，否则回退链会直接渲染
+// 键名本身。收集传给 `say(...)` 的字符串字面量和 `titleKey: '…'`。
 const asked = new Set()
 for (const match of source.matchAll(/(?:say\('([A-Za-z]+)'\)|Key: '([A-Za-z]+)')/gu)) {
 	asked.add(match[1] ?? match[2])
@@ -90,8 +87,8 @@ for (const file of ['locale/zh.json', 'locale/en.json']) {
 	else fail(label, JSON.stringify(payload?.meta ?? null).slice(0, 120))
 }
 
-// The two locale files must not share a description: the plugin list shows one
-// or the other depending on the reader's language.
+// 两个 locale 文件的描述不得相同：插件列表会根据
+// 读者的语言显示其中一个。
 const zhLocale = JSON.parse(readFileSync(join(root, 'locale/zh.json'), 'utf8'))
 const enLocale = JSON.parse(readFileSync(join(root, 'locale/en.json'), 'utf8'))
 if (zhLocale.meta.title !== enLocale.meta.title) ok('locale titles are translated')

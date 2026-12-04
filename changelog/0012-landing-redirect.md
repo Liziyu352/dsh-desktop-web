@@ -1,5 +1,10 @@
 # 0012 · 对外端口打开的是 DSH 自带的验证页，不是密码页
 
+> **后续**：本页的修法（`wantsPage()` 启发式 + 302）已在一次代码 review 后被撤销，
+> 改为「没有凭据就是没有凭据」——401 加一张说明页，不再猜请求者意图。
+> 撤销的理由与代价见 [0013](0013-no-more-guessing.md)。本页保留原始推导过程，
+> 因为「为什么第一版会想到猜」和「为什么猜这个动作本身有缺陷」是两个教训。
+
 - **引入**：0.2.0 的密码门（`gateway.js` 首次成文时）
 - **修复**：`7bf840b`（`gateway.js` 增加导航重定向）
 - **影响**：对外端口看起来"能用但不友好"——访客第一眼看到的是一张要求输入长 token 的页面，而这张页面上根本没有获取 token 的途径。
@@ -70,7 +75,7 @@ if (wantsPage(incoming) && !new URL(path, 'http://gateway.invalid').searchParams
 | 没有 `dsh-auth-*` cookie | 已登录的访客每次刷新都被踢回表单 |
 | 只匹配 `dsh-auth-<43 位 base64url>` | 任意同名 cookie（或攻击者构造的 `dsh-auth-x`）不该被当作"已登录" |
 
-`wantsPage` 的兜底分支（看 `accept`）是为不发 `sec-fetch-mode` 的旧浏览器准备；这是**降级判断**，已登记为 H8。
+`wantsPage` 的兜底分支（看 `accept`）是为不发 `sec-fetch-mode` 的旧浏览器准备；这是**降级判断**，当时登记为 H8——该 hack 现已随 `wantsPage()` 一起删除，见 [0013](0013-no-more-guessing.md)。
 
 ## 验证
 

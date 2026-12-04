@@ -74,7 +74,7 @@ const effective = ranges.length === 0 || options.forceProxy === true || coversLo
 - 已经覆盖 loopback（如写了 `0.0.0.0/0` 或 `127.0.0.0/8`）= 不重复加（加了会让 `effective.length` 变 2，白白把 listener 推到 relay）
 - `forceProxy: true` = 用户明确要求"名单也约束本机"，尊重它，不自动加
 
-**这是一处刻意的取舍，不是纯技术决定**：默认牺牲一点严格性，换取"用户不会把自己锁在外面"。代价写在 `changelog/0011-hacks.md`。
+**这是一处刻意的取舍，不是纯技术决定**：默认牺牲一点严格性，换取"用户不会把自己锁在外面"。代价写在 `docs/hacks.md`。
 
 ## 验证
 

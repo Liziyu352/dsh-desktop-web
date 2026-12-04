@@ -1,17 +1,20 @@
-# 0011 · 仍在使用的 hack 登记表
+# hack 登记表
 
 **这份文件的存在意义是：本项目允许 hack，但不允许未登记的 hack。**
 
 任何一处既有注释、又是绕路、又无法用"这就是正确的做法"解释的代码，都必须在这里有一行。如果一段代码既没有就近注释说明它为什么绕，也没有出现在这里，那它就是一个缺陷——请开 issue 或直接修。
 
 登记项按"代价从高到低"排列。每项包含：**是什么 / 为什么留着 / 代价 / 被否决的替代方案**。
+正文是**仍在用**的条目（H1–H6、H8）；H7 与另外两条已经移除，移到了文末的[「已移除的 hack」](#已移除的-hack)——留名不删，是为了让后人知道这条路走过、别再走回来。
+
+> 本文件原先叫 `changelog/0011-hacks.md`。它记的是**当前仍在用**的取舍，不是历史，所以移出了只收录已修缺陷的 `changelog/`。缺陷记录见 `changelog/`，值得保留的工程判断见 `docs/robust.md`。
 
 ---
 
 ## H1 · 探端口与 socat 绑定之间的竞态
 
 **位置**：`forwarder.js` 的 `freePort()` 与 `startForwarder()`
-**changelog**：[0008](0008-socat-port-zero.md)
+**changelog**：[0008](../changelog/0008-socat-port-zero.md)
 
 ```js
 const listenPort = options.listenPort === 0 || options.listenPort === undefined
@@ -42,7 +45,7 @@ const listenPort = options.listenPort === 0 || options.listenPort === undefined
 ## H2 · 自动把 loopback 追加进白名单
 
 **位置**：`forwarder.js` 的 `coversLoopback` / `effective` 计算
-**changelog**：[0005](0005-socat-range-and.md)
+**changelog**：[0005](../changelog/0005-socat-range-and.md)
 
 ```js
 const effective = ranges.length === 0 || options.forceProxy === true || coversLoopback
@@ -67,7 +70,7 @@ const effective = ranges.length === 0 || options.forceProxy === true || coversLo
 ## H3 · 多网段时不用 socat、改用内置 relay
 
 **位置**：`forwarder.js` 的 `startForwarder()`
-**changelog**：[0005](0005-socat-range-and.md)
+**changelog**：[0005](../changelog/0005-socat-range-and.md)
 
 ```js
 if (effective.length > 1) {
@@ -99,7 +102,7 @@ if (effective.length > 1) {
 ## H4 · `webserver/entry-url` 用 `setTimeout(…, 0)` 延后一个 tick
 
 **位置**：`index.js` 的 `apply()` 内
-**changelog**：[0003](0003-entry-url-timing.md)
+**changelog**：[0003](../changelog/0003-entry-url-timing.md)
 
 ```js
 ctx.on('webserver/entry-url', (baseUrl, entries) => {
@@ -137,25 +140,69 @@ if (new URL(headers.origin).host === publicAuthority) headers.origin = `http://$
 
 ---
 
-## H6 · 密码门不转发 loopback 请求的鉴权
+## H6 · 密码门只看"有没有会话 cookie"，不校验它
 
-**位置**：`gateway.js` 的路由分发
-**changelog**：0.2.0 提交信息
+**位置**：`gateway.js` 的路由分发（`SESSION_COOKIE` 那一段）
+**changelog**：[0012](../changelog/0012-landing-redirect.md)、0.2.0 提交信息
 
-**是什么**：`/login` 与 `/api/envelope` 之外的一切请求直接代理到上游，**网关自己不校验任何身份**。身份校验只有一处：信封接口要求"有密码配置"且每次给新盐。
+```js
+const hasSession = (incoming.headers.cookie ?? '')
+	.split(';')
+	.some((entry) => SESSION_COOKIE.test(entry.trim().split('=')[0] ?? ''))
+```
 
-**为什么留着**：官方鉴权（launchToken + cookie）在上游，网关不该复制它。设计上的分工是"网关负责把 token 加密递交给浏览器，上游负责校验 token"。
+**是什么**：网关判断"这个浏览器走过表单了吗"的方法是——看它有没有带一个名字形如 `dsh-auth-<43 字符 base64url>` 的 cookie。**只看名字与是否存在，不看值**。名字的对错、值的真伪都由上游 Web 构建去验。
 
-**代价**：绕过密码页**不等于**拿到访问权——但没有 token 的请求会一路打到上游并拿到 401。也就是说**暴露面上多了一层转发**，上游的 401 是唯一防线。如果上游配置出问题（例如误开了某个 `auth: 'anonymous'` 路由），网关不会拦。
+**为什么这么做**：cookie 名是 `dsh-auth-` 加 authority 的 sha256，而后缀要算对就必须知道上游打算用哪个 authority——那等于把上游的鉴权逻辑复制一份。复制一份就意味着两处真相，改了一处忘了另一处就是安全缺陷。所以这里只回答一个二值问题：**这个请求像不像已经过门的浏览器**。
 
-**缓解**：`/desktop-web/status` 路由是 `auth: 'required'`；`trustedHosts` overlay 只放行声明的 authority。
+猜错的两种后果都是可接受的：伪造一个假名的 cookie 能把请求送到上游，但上游照样回 401；真会话被判成没有，则重新输一次密码——烦，但不丢安全性。
+
+**代价**：
+
+- 这是**启发式判断**，不是鉴权。它的价值在于把"没走表单的访问者"与"走过表单的访问者"分开，从而给出两种不同的回应（说明页 vs. 上游的真实 401）。它**不能**被当成访问控制。
+- 一个不相关却恰好同形的 cookie 会被当成会话——真实世界里不存在这种碰撞（43 字符 base64url 且前缀固定），但语义上确实没有验证。
+- 上游若把 cookie 名规则改了（例如换前缀），这里会静默失效：所有已登录访问者都会被要求重新输密码。表现是"突然又要密码了"，不会报错。缓解办法是升级时对照 `packages/host/authentication-token/src/browser-auth.ts` 的 `COOKIE_PREFIX`。
 
 ---
 
-## H7 · 用 `resources/app.asar` 路径做什么都不做
+## H8 · 浏览器侧自带整套密码学原语
+
+**位置**：`browser-crypto.js`（整份文件）
+**changelog**：0.2.0 提交信息（`7422b43`）
+
+**是什么**：登录页需要 PBKDF2、HMAC-SHA256、AES-256-CTR，而标准实现 `crypto.subtle` 只在**安全上下文**（HTTPS 或 `localhost`）里存在。局域网地址 `http://192.168.1.5:39000` 不是安全上下文，所以页面执行时 `crypto.subtle` 是 `undefined`。于是本文件自己实现了这几个原语，纯 JavaScript，零依赖。
+
+**为什么必须这样**：这不是"没挑到合适的库"，是运行环境根本没提供。检查过三条替代路：
+
+| 方案 | 否决理由 |
+| --- | --- |
+| `crypto.subtle` | 非安全上下文中不存在，取到 `undefined` 后调用直接抛 |
+| 引入一个密码学 npm 包 | 页面资源要经过 Host 围栏（它只放行部署声明过的 authority），且交付到浏览器意味着又一个 bundle |
+| 要求先开 HTTPS 才能用局域网访问 | HTTPS（V2.5）本来就该做，但在没有证书的校园网里不能作为前置条件 |
+
+**代价**：
+
+- **自己写密码学天然可疑**。缓解手段是 `test/browser-crypto.test.mjs`：35 项向量，每个原语都拿随机输入与 `node:crypto` 逐字节比对（SHA-256 九种长度、HMAC 六种 key 长度、PBKDF2 六组 dkLen×iterations、AES-CTR 八种长度、FIPS-197 C.3 单块向量、信封往返／错密码／篡改密文）
+- 性能不如原生：210,000 轮 PBKDF2 在页面里要几百毫秒，而 `subtle` 走 native
+- 审计面积：近 300 行需要逐行读的代码，而 `subtle` 是三次调用
+
+**退场条件（V3）**：HTTPS 落地后 `browser-crypto.js` 整体删除——`static/main.js` 改用 `crypto.subtle.decrypt`／`deriveKey`，不必要的 HMAC 由 AEAD 承担，服务端一并改用 `node:crypto` 的标准接口。届时按文末维护规则第 2 条把它标记为"已移除"，并保留这段说明为什么曾经必须手写。
+
+---
+
+## 已移除的 hack
+
+按维护规则第 2 条，移除的条目留名不删，后人才知道这条路走过。
+
+| 原编号 | 曾是什么 | 何时移除 | 现在怎么做 |
+| --- | --- | --- | --- |
+| （曾用 H8 编号）| 用 `Accept` / `sec-fetch-mode` 推断"这是不是导航"，据此 302 到 `/login` 或放行 | 本次 review 整改 | 删掉推断：有凭据就放行，没有就 401 加说明页。见 [0013](../changelog/0013-no-more-guessing.md) |
+| （曾用 `binary` 入口）| `startForwarder({ binary })` 允许调用方直接塞一个 socat 路径，测试用它强制走 relay | 本次 review 整改 | 改为 `socatPath`，语义是"设置页填的路径"，走与生产相同的解析路径。见 [0014](../changelog/0014-socat-discovery.md) |
+
+### H7 · 用 `resources/app.asar` 路径做什么都不做（已移除）
 
 **位置**：`index.js` 的 `installAnchor()` —— 明确**不**使用
-**changelog**：[0006](0006-install-anchor.md)
+**changelog**：[0006](../changelog/0006-install-anchor.md)
 
 **是什么**：这是一条**被移除**的 hack（V1 有过），列在这里是为了防止它被加回来。
 
@@ -165,46 +212,16 @@ if (new URL(headers.origin).host === publicAuthority) headers.origin = `http://$
 
 ---
 
-## H8 · 没有 `sec-fetch-mode` 时用 `Accept` 猜"这是导航"
-
-**位置**：`gateway.js` 的 `wantsPage()`
-**changelog**：[0012](0012-landing-redirect.md)
-
-```js
-const mode = request.headers['sec-fetch-mode']
-if (mode !== undefined) return mode === 'navigate'
-return (request.headers.accept ?? '').includes('text/html')
-```
-
-**是什么**：`sec-fetch-mode` 是现代浏览器自动加的请求头，`navigate` 明确表示"地址栏 / 点击链接"。没这个头时（旧浏览器、部分 WebView、人肉 curl），退而用 `Accept: text/html` 猜它是不是想看页面。
-
-**为什么留着**：只认 `sec-fetch-mode` 的话，老浏览器敲裸地址会直接拿到 401 "Connect to this Host"——正是 [0012](0012-landing-redirect.md) 要修的那个体验。用 `Accept` 兜底能让这些人也走到密码页。
-
-**代价**：
-
-- 这是**启发式判断**：一个 `Accept: text/html` 的 API 调用（例如某些客户端探测首页）会被 302 到 `/login`，拿到一张表单而不是 401。实际影响很小（该请求本来也会拿到 401 页面），但语义上确实是猜的。
-- 反向的漏判也存在：`curl` 默认 `Accept: */*`，会被当作非导航而直接代理 → 拿到 401。这不影响真实浏览器，只影响手工排查（`curl` 需要显式加 `-H 'Accept: text/html' -H 'sec-fetch-mode: navigate'` 才能看到 302）。
-
-**被否决的替代方案**：
-
-| 方案 | 否决理由 |
-| --- | --- |
-| 只认 `sec-fetch-mode` | 老浏览器/WebView 拿到 401 页面，等于 0012 没修 |
-| 用 `User-Agent` 判断 | UA 可伪造、且无法区分"导航"与"fetch 首页 HTML"，比 `Accept` 更差 |
-| 所有 `Accept: text/html` 的请求都 302 | 含 `fetch('/')` 的场景（前端确实会 fetch 根路径）会被打断 |
-
----
-
 ## 未登记但曾被认为可疑、核查后判定为正当的写法
 
 避免后人重复怀疑，一并记录：
 
 | 写法 | 为什么不是 hack |
 | --- | --- |
-| `client.js` 的 `ENTRY_ID = 'desktop-autoweb'` 与包名不同 | `configForms.get(entryId)` 的参数是 **Host plugin entry id**（Loader 条目 id / 设置命名空间），不是包名，见 `config-form.ts:236`。与模块 id 是两套体系，见 [0001](0001-client-bundle-id.md) |
-| `client.js` 的 `NS = 'dsh-desktop-web'` 是短名 | slot 注册 id 的惯例；`dsh-better-sidebar/lib/client.js` 用 `id: "better-sidebar"`，见 [0001](0001-client-bundle-id.md) |
-| `browser-crypto.js` 不用 `crypto.subtle` | 局域网 http 是**非安全上下文**，`subtle` 不存在。这是环境约束，不是选择 |
-| 浏览器侧硬编码 AES S-box | 固定常量硬编码优于运行时推导，见 [0010](0010-aes-sbox.md) |
+| `client.js` 的 `ENTRY_ID = 'desktop-autoweb'` 与包名不同 | `configForms.get(entryId)` 的参数是 **Host plugin entry id**（Loader 条目 id / 设置命名空间），不是包名，见 `config-form.ts:236`。与模块 id 是两套体系，见 [0001](../changelog/0001-client-bundle-id.md) |
+| `client.js` 的 `NS = 'dsh-desktop-web'` 是短名 | slot 注册 id 的惯例；`dsh-better-sidebar/lib/client.js` 用 `id: "better-sidebar"`，见 [0001](../changelog/0001-client-bundle-id.md) |
+| `browser-crypto.js` 不用 `crypto.subtle` | 局域网 http 是**非安全上下文**，`subtle` 不存在。这是环境约束，不是选择——但代价是整份手写实现，故登记为 **H8** |
+| 浏览器侧硬编码 AES S-box | 固定常量硬编码优于运行时推导，见 [0010](../changelog/0010-aes-sbox.md) |
 | `childEnvironment()` 丢弃所有 `DSH_*`（除 `DSH_HOME`） | 防止子进程继承父 profile 的选择，使 `dsh web` 按自己的 profile 启动 |
 
 ---
@@ -212,5 +229,5 @@ return (request.headers.accept ?? '').includes('text/html')
 ## 维护规则
 
 1. **新 hack 必须同时**：就近注释写"为什么绕" + 在本文件加一行。
-2. **移除 hack 时**把对应小节标记为"已移除"并写明在哪次提交移除，不要直接删除——后人才知道这条路走过。
+2. **移除 hack 时**把对应条目移进"已移除的 hack"表，写明哪次改动移除，不要直接删掉——后人才知道这条路走过。
 3. 本文件与 `changelog/*.md` 交叉引用；缺陷记录里如果提到 hack，必须链到本节对应编号。

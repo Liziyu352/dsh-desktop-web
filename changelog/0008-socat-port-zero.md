@@ -46,7 +46,7 @@ const listenPort = options.listenPort === 0 || options.listenPort === undefined
 
 ### 这是一处刻意接受的竞态
 
-**探端口与 socat 绑定之间存在时间窗口**，理论上另一个进程可以抢走那个端口。登记在 `changelog/0011-hacks.md`。
+**探端口与 socat 绑定之间存在时间窗口**，理论上另一个进程可以抢走那个端口。登记在 `docs/hacks.md`。
 
 不接受这个窗口的替代方案都不好：
 
